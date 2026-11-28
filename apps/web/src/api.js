@@ -50,6 +50,9 @@ export const api = {
   getSession: (id) => req("GET", `/api/sessions/${id}`),
   endSession: (id) => req("POST", `/api/sessions/${id}/end`),
   getReport: (id) => req("GET", `/api/sessions/${id}/report`),
+  listComprehensiveFeedback: (sessionId) => req("GET", `/api/sessions/${sessionId}/comprehensive-feedback`),
+  getComprehensiveFeedback: (sessionId, questionId) =>
+    req("GET", `/api/sessions/${sessionId}/comprehensive-feedback/${questionId}`),
 
   // Questions
   getQuestions: (topic) => req("GET", `/api/questions?topic=${topic}`),
@@ -86,6 +89,13 @@ export const api = {
 
   // Code execution
   runCode: (code, sessionId) => req("POST", "/api/run_code", { code, session_id: sessionId }),
+
+  // Live syntax diagnostics (advisory only; debounced, never scores/finalizes anything)
+  diagnoseCode: (code, sessionId) => req("POST", "/api/diagnose_code", { code, session_id: sessionId }),
+
+  // Milestone celebration events (Phase 7): reconnect replay + acknowledgement
+  getSessionMilestones: (sessionId) => req("GET", `/api/sessions/${encodeURIComponent(sessionId)}/milestones`),
+  acknowledgeMilestone: (sessionId, eventId) => req("POST", `/api/sessions/${encodeURIComponent(sessionId)}/milestones/${encodeURIComponent(eventId)}/ack`),
 
   // Transcription
   transcribe: (formData) => req("POST", "/api/transcribe", formData),

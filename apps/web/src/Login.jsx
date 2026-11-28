@@ -2,7 +2,24 @@ import { useState, useContext } from "react";
 import { SessionContext } from "./contexts";
 import ThemeToggle from "./ThemeToggle";
 import { api } from "./api";
+import { C_TOPICS, DSA_TOPICS } from "./TopicSelector";
 import "./Login.css";
+
+function TopicMarqueeRow({ topics, reverse }) {
+  const loop = [...topics, ...topics];
+  return (
+    <div className="marquee-row">
+      <div className={`marquee-track ${reverse ? "reverse" : ""}`}>
+        {loop.map((t, i) => (
+          <span className="marquee-card" key={`${t.id}-${i}`}>
+            <span className="marquee-icon">{t.icon}</span>
+            {t.label}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 const YEARS = ["1st Year", "2nd Year", "3rd Year", "4th Year", "Postgrad", "Fresher (Working)"];
 
@@ -163,6 +180,12 @@ export default function Login({ navigate }) {
             </p>
           </div>
         </div>
+      </div>
+
+      <div className="topic-marquee">
+        <p className="topic-marquee-label">Practice across C and DSA</p>
+        <TopicMarqueeRow topics={C_TOPICS} />
+        <TopicMarqueeRow topics={DSA_TOPICS} reverse />
       </div>
     </div>
   );

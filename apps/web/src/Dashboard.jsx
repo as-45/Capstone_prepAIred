@@ -5,8 +5,10 @@ import { api } from "./api";
 import { startPractice, repeatLastSetup } from "./practice";
 import {
   BAND_META, Badge, EmptyState, ErrorState, Icon, LineChart, Meter, Skeleton,
-  formatDate, pct, tzOffsetMinutes, useAsync,
+  formatDate, movingAverage, pct, tzOffsetMinutes, useAsync, useCountUp,
 } from "./ui";
+import StreakCalendar from "./StreakCalendar";
+import "./Dashboard.css";
 
 const GOAL_KEY = (cid) => `prepaired.goal.${cid}`;
 const PLAN_KEY = (cid) => `prepaired.plan.${cid}`;
@@ -47,11 +49,13 @@ export function weakAreaTargets(data) {
   return { topics: topics.slice(0, 4), questionIds: questionIds.slice(0, 4) };
 }
 
-function Kpi({ icon, label, value, sub, children }) {
+function Kpi({ icon, label, value, suffix = "", decimals = 0, sub, children }) {
+  const isNumeric = typeof value === "number" && !Number.isNaN(value);
+  const animated = useCountUp(isNumeric ? value : 0, { decimals });
   return (
     <div className="panel kpi">
       <div className="kpi-label"><Icon name={icon} size={16} />{label}</div>
-      <div className="kpi-value">{value}</div>
+      <div className="kpi-value">{isNumeric ? `${animated}${suffix}` : value}</div>
       {sub && <div className="kpi-sub">{sub}</div>}
       {children}
     </div>
@@ -185,6 +189,18 @@ export default function Dashboard({ navigate }) {
   const canPractice = targets.topics.length > 0;
   const hasHistory = !!data?.has_history;
 
+  // The single highest-priority recommendation, grounded in the same
+  // measured weak-topic/most-missed-concept data as "Practice weak areas" --
+  // not a separate estimate. Hidden entirely (no filler) until there is a
+  // real weak area to recommend.
+  const recommended = useMemo(() => {
+    if (!data || !targets.topics.length) return null;
+    const topic = targets.topics[0];
+    const topicLabel = topic.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    const missedCount = (data.revise_first || []).filter((c) => c.topic === topic).length;
+    return { topicLabel, missedCount };
+  }, [data, targets]);
+
   const onContinue = () => launch("continue", () => repeatLastSetup({ candidate, config: data.last_session_config }));
   const onPracticeWeak = () => launch("weak", () => startPractice({ candidate, topics: targets.topics, focusQuestionIds: targets.questionIds }));
 
@@ -226,6 +242,29 @@ export default function Dashboard({ navigate }) {
 
   return (
     <Shell page="dashboard" navigate={navigate} title={greeting(candidate?.name)} subtitle={subtitle} actions={actions}>
+      {!loading && data && (
+        <div className="dash-hero fade-up">
+          <span className="dash-hero-badge" aria-hidden="true">🎯</span>
+          <div className="dash-hero-inner">
+            <div>
+              <h1>
+                {hasHistory
+                  ? data.week.sessions >= goal
+                    ? `${data.week.sessions} session${data.week.sessions === 1 ? "" : "s"} this week`
+                    : `${data.week.sessions}/${goal} sessions this week`
+                  : "Ready for your first practice session?"}
+              </h1>
+              <p>
+                {hasHistory
+                  ? data.week.sessions >= goal
+                    ? "Weekly goal reached — keep the streak going."
+                    : `${goal - data.week.sessions} more session${goal - data.week.sessions === 1 ? "" : ""} to hit your weekly goal.`
+                  : "Answer a few questions and PrepAIred starts adapting to your level."}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
       {actionError && <div className="toast" role="alert" style={{ marginBottom: 14 }}>{actionError}</div>}
       {error && <div className="panel"><ErrorState error={error} onRetry={reload} what="your dashboard" /></div>}
 
@@ -238,24 +277,49 @@ export default function Dashboard({ navigate }) {
 
       {data && (
         <div className="stack">
+          {recommended && (
+            <div className="panel recommended-next fade-up" aria-labelledby="rec-h">
+              <span className="rec-icon" aria-hidden="true"><Icon name="target" size={22} /></span>
+              <div className="rec-body">
+                <span className="small muted" id="rec-h">Recommended next</span>
+                <h3>
+                  {recommended.topicLabel}
+                  {recommended.missedCount > 0
+                    ? `: ${recommended.missedCount} concept${recommended.missedCount === 1 ? "" : "s"} frequently missed`
+                    : ""}
+                </h3>
+                <p>A focused {plan.minutes}-min drill on gaps measured from your own attempts.</p>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-4">
-            <Kpi icon="list" label="Questions attempted" value={data.totals.questions_attempted}
-              sub={`${data.totals.primary_attempts} answers · ${data.totals.followups_answered} follow-ups`} />
-            <Kpi icon="check" label="Completed sessions" value={data.totals.sessions_completed}
-              sub={`${data.totals.sessions_with_answers} with answers · ${data.totals.sessions_started} started`} />
-            <Kpi icon="chart" label="Average score" value={pct(data.totals.avg_score)}
-              sub={data.totals.best_score !== null ? `Best answer ${pct(data.totals.best_score)}` : "No scored answers yet"}>
-              {data.totals.avg_score !== null && (
-                <Badge tone={BAND_META[bandOf(data.totals.avg_score)].tone}>{BAND_META[bandOf(data.totals.avg_score)].label}</Badge>
-              )}
-            </Kpi>
-            <Kpi icon="flame" label="Practice streak"
-              value={`${data.streak.current_days} day${data.streak.current_days === 1 ? "" : "s"}`}
-              sub={`Longest ${data.streak.longest_days} · ${data.week.active_days} active day${data.week.active_days === 1 ? "" : "s"} this week`} />
+            <div className="fade-up stagger-1">
+              <Kpi icon="list" label="Questions attempted" value={data.totals.questions_attempted}
+                sub={`${data.totals.primary_attempts} answers · ${data.totals.followups_answered} follow-ups`} />
+            </div>
+            <div className="fade-up stagger-2">
+              <Kpi icon="chart" label="Average score" value={data.totals.avg_score !== null ? Math.round(data.totals.avg_score * 100) : "—"} suffix={data.totals.avg_score !== null ? "%" : ""}
+                sub={data.totals.best_score !== null ? `Best answer ${pct(data.totals.best_score)}` : "No scored answers yet"}>
+                {data.totals.avg_score !== null && (
+                  <Badge tone={BAND_META[bandOf(data.totals.avg_score)].tone}>{BAND_META[bandOf(data.totals.avg_score)].label}</Badge>
+                )}
+              </Kpi>
+            </div>
+            <div className="fade-up stagger-3">
+              <Kpi icon="flame" label="Practice streak"
+                value={data.streak.current_days} suffix={data.streak.current_days === 1 ? " day" : " days"}
+                sub={`Longest ${data.streak.longest_days} · ${data.week.active_days} active day${data.week.active_days === 1 ? "" : "s"} this week`} />
+            </div>
+            <div className="fade-up stagger-4">
+              <Kpi icon="target" label="Credits earned"
+                value={data.totals.credits_earned ?? 0} decimals={1}
+                sub={`of ${data.totals.max_possible_credits ?? 0} possible at first attempt`} />
+            </div>
           </div>
 
           <div className="grid grid-main">
-            <section className="panel" aria-labelledby="trend-h">
+            <section className="panel fade-up stagger-1" aria-labelledby="trend-h">
               <div className="panel-head">
                 <div>
                   <h3 id="trend-h">Score trend</h3>
@@ -271,13 +335,19 @@ export default function Dashboard({ navigate }) {
               ) : (
                 <>
                   <LineChart ariaLabel="Average score per session"
-                    points={data.score_trend.map((p) => ({ label: formatDate(p.date), value: p.avg_score ?? 0, detail: `${p.answered} answer${p.answered === 1 ? "" : "s"}` }))} />
-                  <div className="legend" style={{ marginTop: 8 }}><span><i />Dashed lines: evaluator “Average” (40%) and “Good” (60%) boundaries</span></div>
+                    points={data.score_trend.map((p) => ({ label: formatDate(p.date), value: p.avg_score, detail: `${p.answered} answer${p.answered === 1 ? "" : "s"}` }))}
+                    secondary={data.score_trend.length >= 2
+                      ? movingAverage(data.score_trend.map((p) => p.avg_score)).map((v, i) => ({ label: formatDate(data.score_trend[i].date), value: v, detail: "3-session moving average" }))
+                      : undefined} />
+                  <div className="legend" style={{ marginTop: 8 }}>
+                    <span><i />Dashed grey: evaluator “Average” (40%) and “Good” (60%) boundaries</span>
+                    {data.score_trend.length >= 2 && <span><i className="legend-dot-accent2" />Dashed teal: 3-session moving average</span>}
+                  </div>
                 </>
               )}
             </section>
 
-            <section className="panel" aria-labelledby="week-h">
+            <section className="panel fade-up stagger-2" aria-labelledby="week-h">
               <div className="panel-head">
                 <div><h3 id="week-h">This week</h3><p>Last 7 days, your timezone</p></div>
                 <span className="row">
@@ -287,7 +357,9 @@ export default function Dashboard({ navigate }) {
               </div>
               <div className="row-between"><span className="kpi-value">{data.week.sessions}<span className="faint" style={{ fontSize: 16 }}> / {goal}</span></span>
                 <span className="small muted">sessions (your goal)</span></div>
-              <Meter value={Math.min(1, data.week.sessions / goal)} tone={data.week.sessions >= goal ? "success" : "accent"} label="Weekly goal progress" height={10} />
+              {data.activity_calendar?.length > 0 && (
+                <StreakCalendar days={data.activity_calendar} weeksToShow={10} />
+              )}
               <p className="small faint" style={{ marginTop: 10 }}>
                 {data.week.attempts} answered question{data.week.attempts === 1 ? "" : "s"} this week.
                 {data.week.sessions >= goal ? " Goal reached." : ` ${goal - data.week.sessions} more session${goal - data.week.sessions === 1 ? "" : "s"} to reach your goal.`}
@@ -296,7 +368,7 @@ export default function Dashboard({ navigate }) {
           </div>
 
           <div className="grid grid-2">
-            <section className="panel" aria-labelledby="topics-h">
+            <section className="panel fade-up stagger-1" aria-labelledby="topics-h">
               <div className="panel-head">
                 <div><h3 id="topics-h">Topic strengths and weaknesses</h3><p>Average score per topic. Hatched bars rest on fewer than 3 attempts.</p></div>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate("analytics")}>Details</button>
@@ -317,7 +389,7 @@ export default function Dashboard({ navigate }) {
               )}
             </section>
 
-            <section className="panel" aria-labelledby="next-h">
+            <section className="panel fade-up stagger-2" aria-labelledby="next-h">
               <div className="panel-head"><div><h3 id="next-h">What to do next</h3><p>Suggested from your stored attempts</p></div></div>
               <div className="stack" style={{ gap: 10 }}>
                 {data.next_steps.map((s, i) => (
@@ -351,7 +423,7 @@ export default function Dashboard({ navigate }) {
           </div>
 
           <div className="grid grid-2">
-            <section className="panel" aria-labelledby="recent-h">
+            <section className="panel fade-up stagger-1" aria-labelledby="recent-h">
               <div className="panel-head"><div><h3 id="recent-h">Recent sessions</h3><p>Newest first</p></div></div>
               {data.recent_sessions.length === 0 ? <p className="small faint">No sessions yet.</p> : (
                 <div className="list">
@@ -371,7 +443,7 @@ export default function Dashboard({ navigate }) {
               )}
             </section>
 
-            <PrepPlan plan={plan} onChange={updatePlan} topics={data.topics} />
+            <div className="fade-up stagger-2"><PrepPlan plan={plan} onChange={updatePlan} topics={data.topics} /></div>
           </div>
 
           {!hasHistory && (

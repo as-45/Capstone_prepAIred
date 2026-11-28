@@ -34,12 +34,12 @@
 .section-icon {
   display: flex; align-items: center; justify-content: center;
   width: 44px; height: 44px;
-  background: linear-gradient(135deg, var(--accent), #7c5aff);
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
   border-radius: 12px;
   font-family: 'Syne', sans-serif;
   font-weight: 800;
   font-size: 13px;
-  color: #fff;
+  color: var(--accent-ink);
   letter-spacing: -0.02em;
   flex-shrink: 0;
 }
@@ -101,7 +101,7 @@
   background: var(--accent);
   border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  font-size: 11px; color: #fff; font-weight: 700;
+  font-size: 11px; color: var(--accent-ink); font-weight: 700;
 }
 
 .topic-name {

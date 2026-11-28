@@ -170,7 +170,19 @@ class ScoreValidator:
 
         if is_coding:
             status = str(ev.get("execution_status", "")).lower()
-            if status in {"policy_blocked", "runtime_error", "timeout", "failed"}:
+            if status == "memory_limit":
+                pass_rate = float(ev.get("pass_rate", 0.0))
+                before = score
+                score = min(0.30, pass_rate)
+                trace.append(
+                    {
+                        "rule": "memory_limit_cap",
+                        "before": round(before, 4),
+                        "after": round(score, 4),
+                        "reason": f"Candidate-caused memory-limit termination; capped at min(0.30, pass_rate={pass_rate:.3f})",
+                    }
+                )
+            elif status in {"policy_blocked", "runtime_error", "timeout", "failed"}:
                 before = score
                 score *= self.coding_failure_multiplier
                 trace.append(
@@ -181,6 +193,10 @@ class ScoreValidator:
                         "reason": f"Coding execution status was '{status}'",
                     }
                 )
+            # "sandbox_error" and "accepted"/"wrong_answer" are intentionally left
+            # unpenalized here: sandbox_error is an infrastructure failure (handled below
+            # via is_infra_failure, never a candidate penalty), and wrong_answer's penalty
+            # already lives in the raw evaluator score itself.
 
         clamped = max(min(score, 1.0), 0.0)
         if clamped != score:
@@ -201,6 +217,12 @@ class ScoreValidator:
             eval_status = "unavailable"
             is_infra_failure = True
         elif isinstance(evidence, dict) and evidence.get("decision_source") in {"evaluator_unavailable", "stt_failure_handler"}:
+            eval_status = "unavailable"
+            is_infra_failure = True
+        elif is_coding and isinstance(evidence, dict) and str(evidence.get("execution_status", "")).lower() == "sandbox_error":
+            # A Docker/sandbox-daemon outage is an infrastructure failure, never a
+            # candidate-caused failure — must not be conflated with "memory_limit" or
+            # scored via the coding_execution_penalty multiplier above.
             eval_status = "unavailable"
             is_infra_failure = True
         else:

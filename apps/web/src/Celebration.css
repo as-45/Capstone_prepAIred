@@ -1,0 +1,64 @@
+.celebration-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(10, 12, 20, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.celebration-dialog {
+  background: var(--surface);
+  color: var(--text-1);
+  border-radius: 16px;
+  padding: 32px 28px;
+  max-width: 360px;
+  width: 100%;
+  text-align: center;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  animation: celebration-pop 0.35s ease-out;
+}
+
+.celebration-emoji {
+  font-size: 48px;
+  line-height: 1;
+  margin-bottom: 12px;
+  animation: celebration-bounce 0.6s ease-out;
+}
+
+.celebration-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+}
+
+.celebration-dialog p {
+  margin: 0 0 20px;
+  color: var(--text-2, var(--text-1));
+  font-size: 0.92rem;
+}
+
+.celebration-dismiss {
+  min-width: 120px;
+}
+
+@keyframes celebration-pop {
+  from { opacity: 0; transform: scale(0.92) translateY(8px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes celebration-bounce {
+  0%   { transform: scale(0.5); }
+  60%  { transform: scale(1.15); }
+  100% { transform: scale(1); }
+}
+
+/* Celebrations must respect reduced-motion preferences: no pop/bounce, just an
+   instant, fully-visible dialog. */
+@media (prefers-reduced-motion: reduce) {
+  .celebration-dialog,
+  .celebration-emoji {
+    animation: none !important;
+  }
+}

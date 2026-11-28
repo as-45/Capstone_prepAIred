@@ -109,7 +109,7 @@
   display: flex; align-items: center; justify-content: center;
   font-family: 'Syne', sans-serif;
   font-size: 13px; font-weight: 700;
-  color: #fff;
+  color: var(--accent-ink);
   flex-shrink: 0;
 }
 

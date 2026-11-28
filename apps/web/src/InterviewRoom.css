@@ -168,7 +168,7 @@
   gap: 20px;
   padding: 0 24px;
   height: 54px;
-  background: var(--surface);
+  background: var(--sidebar-bg);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   position: relative;
@@ -325,7 +325,7 @@
   align-items: flex-start;
   padding: 12px 14px;
   background: var(--accent-glow);
-  border: 1px solid rgba(79,126,255,0.25);
+  border: 1px solid var(--accent-glow);
   border-radius: 8px;
   font-size: 13px;
   color: var(--text-2);
@@ -402,6 +402,59 @@
 .waveform-container {
   padding: 12px 0;
   margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* Mic symbol + pulsing glow rings shown above the waveform while the
+   candidate is recording an answer -- idle/grey when not recording. */
+.mic-visual-wrap {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  margin: 2px auto 12px;
+}
+.mic-icon-badge {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border-hi);
+  color: var(--text-3);
+  z-index: 2;
+  transition: background .25s ease, color .25s ease, border-color .25s ease, box-shadow .25s ease;
+}
+.mic-glow-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  opacity: 0;
+  pointer-events: none;
+}
+.mic-visual-wrap.active .mic-icon-badge {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  box-shadow: 0 0 18px var(--accent-glow), 0 0 44px var(--accent-glow);
+}
+.mic-visual-wrap.active .mic-glow-ring {
+  animation: micPulseRing 1.8s ease-out infinite;
+}
+.mic-visual-wrap.active .mic-glow-ring-2 {
+  animation-delay: 0.7s;
+}
+@keyframes micPulseRing {
+  0%   { transform: scale(1);    opacity: 0.5; }
+  100% { transform: scale(2.15); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mic-visual-wrap.active .mic-glow-ring { animation: none; opacity: 0; }
+  .mic-visual-wrap.active .mic-icon-badge { box-shadow: 0 0 0 3px var(--accent-glow); }
 }
 
 .voice-controls {
@@ -431,6 +484,12 @@
   line-height: 1.5;
 }
 
+.kbd-key {
+  display: inline-block; padding: 1px 6px; margin: 0 1px; border-radius: 4px;
+  background: var(--surface-2); border: 1px solid var(--border-hi);
+  font-family: 'DM Sans', sans-serif; font-size: 10px; font-weight: 600; color: var(--text-2);
+}
+
 /* Code panel */
 .code-panel {
   flex: 1;
@@ -449,10 +508,11 @@
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
+.code-panel-title { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); font-family: 'Syne', sans-serif; }
 
 .editor-wrap {
   flex: 1;
-  min-height: 200px;
+  min-height: 320px;
   overflow: hidden;
 }
 
@@ -472,7 +532,16 @@
   font-weight: 600;
   margin-bottom: 6px;
   font-family: 'Syne', sans-serif;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
+.code-output-timing {
+  display: flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--text-3); margin-top: 6px;
+}
+.fc-test-icon-pass { color: var(--success); }
+.fc-test-icon-fail { color: var(--danger); }
 
 .output-pre {
   font-family: 'JetBrains Mono', monospace;
@@ -485,10 +554,39 @@
 .error-pre { color: var(--danger); }
 
 /* Sidebar */
+.sidebar-stats-toggle {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 14px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: 'Syne', sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+
+.sidebar-stats-toggle:hover { color: var(--text); border-color: var(--border-hi); }
+
+.sidebar-stats-chevron {
+  display: inline-block;
+  transition: transform 0.2s ease;
+}
+
+.sidebar-stats-chevron.open { transform: rotate(180deg); }
+
 .sidebar-stats {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .stat-card { padding: 14px 16px; flex-shrink: 0; }
@@ -504,4 +602,41 @@
     width: min(94vw, 520px);
     padding: 22px 16px;
   }
+}
+
+/* Comprehensive-feedback lifecycle banners (Part 7.2): small, non-blocking,
+   never cover the active question/answer panels. */
+.cf-status-banner {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  max-width: 320px;
+  box-shadow: var(--shadow-card);
+  animation: fadeUp 0.3s ease both;
+}
+.cf-status-generating {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.cf-status-failed {
+  background: var(--surface);
+  border: 1px solid rgba(255, 79, 106, 0.4);
+  color: var(--text);
+}
+.cf-status-dismiss {
+  background: none; border: none; cursor: pointer; color: var(--text-3);
+  display: flex; align-items: center; margin-left: 4px;
+}
+.cf-status-dismiss:hover { color: var(--text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .cf-status-banner { animation: none; }
 }

@@ -148,7 +148,9 @@ def _load_attempts(candidate_id: str, db_path: Optional[Path | str]) -> List[Dic
     Returns:
         List[Dict[str, Any]]: Attempt rows with JSON concept columns
             parsed, plus derived `score` (float or None) and `ts` (parsed
-            datetime or None) fields.
+            datetime or None) fields. Also includes `is_best` and parsed
+            `feedback_json` (needed to recompute the credit allocation --
+            see `_compute_credits_for_session` -- without a second query).
     """
     conn = get_connection(db_path)
     try:
@@ -156,7 +158,7 @@ def _load_attempts(candidate_id: str, db_path: Optional[Path | str]) -> List[Dic
             """
             SELECT id, session_id, question_id, attempt_number, attempt_type, parent_question_id,
                    answer_type, transcript, code_submitted, validated_score, covered_concepts,
-                   missing_concepts, incorrect_claims, weakest_gap, created_at
+                   missing_concepts, incorrect_claims, weakest_gap, is_best, feedback_json, created_at
             FROM question_attempts
             WHERE candidate_id = ?
             ORDER BY created_at ASC, id ASC;
@@ -171,10 +173,114 @@ def _load_attempts(candidate_id: str, db_path: Optional[Path | str]) -> List[Dic
         d["covered_concepts"] = _loads(d.get("covered_concepts"), [])
         d["missing_concepts"] = _loads(d.get("missing_concepts"), [])
         d["incorrect_claims"] = _loads(d.get("incorrect_claims"), [])
+        d["feedback_json"] = _loads(d.get("feedback_json"), {})
+        d["is_best"] = bool(d.get("is_best"))
         d["score"] = float(d["validated_score"]) if d.get("validated_score") is not None else None
         d["ts"] = _parse_ts(d.get("created_at"))
         out.append(d)
     return out
+
+
+# ── Credit allocation (aggregate, dashboard-level) ──────────────────────────
+# Mirrors agents/orchestrator/interview_orchestrator.py's `_compute_credits`/
+# `_is_authoritatively_correct` exactly (same fixed 5/3/1.5/0 scale, same
+# correctness signals), but recomputed here from persisted DB rows across a
+# candidate's full history, since credits are never written to SQL directly --
+# only ever computed in-memory for one session's live report. Per-session
+# chaining is required (not a single pass over all attempts) because
+# question_ids repeat across different sessions drawn from the same bank; a
+# root walked across session boundaries would silently merge unrelated chains.
+_CREDIT_BY_ATTEMPT_INDEX = (5.0, 3.0, 1.5)
+_MAX_FIRST_ATTEMPT_CREDIT = 5.0
+
+
+def _is_authoritatively_correct_row(row: Dict[str, Any]) -> bool:
+    """Same correctness signal as the orchestrator's in-memory version: the
+    sandbox's own accepted/passed verdict for coding, or the evaluator's
+    existing strong-answer criterion for verbal (score>=0.85, no missing
+    concepts, no misconceptions, no weakest gap)."""
+    if row.get("answer_type") == "code":
+        fb = row.get("feedback_json") or {}
+        return fb.get("status") == "accepted" or bool(fb.get("passed"))
+    score = row.get("score")
+    if score is None:
+        return False
+    weakest_gap = row.get("weakest_gap")
+    has_gap = bool(weakest_gap and "none" not in str(weakest_gap).strip().lower() and str(weakest_gap).strip())
+    return score >= 0.85 and not row.get("missing_concepts") and not row.get("incorrect_claims") and not has_gap
+
+
+def _dedupe_retries(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """One finalized row per question_id: the `is_best` winner if any attempt
+    for that question is marked best (retries of a primary question), else
+    the most recent attempt (covers follow-ups, which are never retried, and
+    primary questions where every attempt was ineligible to be "best")."""
+    by_qid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_qid[row["question_id"]].append(row)
+    finalized: Dict[str, Dict[str, Any]] = {}
+    for qid, qrows in by_qid.items():
+        best = [r for r in qrows if r.get("is_best")]
+        finalized[qid] = best[-1] if best else qrows[-1]
+    return finalized
+
+
+def _compute_credits_for_session(session_attempts: List[Dict[str, Any]]) -> Tuple[float, float]:
+    """(total_earned, max_possible_first_attempt) for one session's attempts,
+    on the fixed 5/3/1.5/0 scale. `session_attempts` must all share one
+    `session_id` (the caller groups by session before calling this)."""
+    finalized = _dedupe_retries(session_attempts)
+
+    # Chain order follows first-appearance order in the chronologically-sorted
+    # input (_load_attempts already orders ASC by created_at), so a follow-up
+    # is always processed after the root/parent it points to.
+    seen_order: List[str] = []
+    seen_set: set = set()
+    for row in session_attempts:
+        qid = row["question_id"]
+        if qid not in seen_set:
+            seen_set.add(qid)
+            seen_order.append(qid)
+
+    root_of: Dict[str, str] = {}
+    chains: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    main_ids: List[str] = []
+    for qid in seen_order:
+        row = finalized[qid]
+        parent = row.get("parent_question_id")
+        root = root_of.get(parent, parent) if parent else qid
+        root_of[qid] = root
+        chains[root].append(row)
+        if root == qid:
+            main_ids.append(qid)
+
+    total_earned = 0.0
+    for root in main_ids:
+        chain = chains.get(root, [])
+        credit = 0.0
+        for idx, row in enumerate(chain[: len(_CREDIT_BY_ATTEMPT_INDEX)]):
+            if _is_authoritatively_correct_row(row):
+                credit = _CREDIT_BY_ATTEMPT_INDEX[idx]
+                break
+        total_earned += credit
+
+    max_possible = _MAX_FIRST_ATTEMPT_CREDIT * len(main_ids)
+    return total_earned, max_possible
+
+
+def _compute_credits_totals(attempts: List[Dict[str, Any]]) -> Tuple[float, float]:
+    """(total_earned, max_possible_first_attempt) across every session in
+    `attempts` (a candidate's full attempt history)."""
+    by_session: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for row in attempts:
+        by_session[row["session_id"]].append(row)
+    earned_sum = 0.0
+    max_sum = 0.0
+    for session_rows in by_session.values():
+        e, m = _compute_credits_for_session(session_rows)
+        earned_sum += e
+        max_sum += m
+    return round(earned_sum, 2), round(max_sum, 2)
 
 
 def _load_sessions(candidate_id: str, db_path: Optional[Path | str]) -> List[Dict[str, Any]]:
@@ -626,7 +732,9 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
         Dict[str, Any]: `candidate_id`, `generated_at`, `has_history`,
             `totals` (attempt/session counts, avg/best score),
             `streak` (current/longest days, last active date), `week`
-            (this week's activity), `score_trend` (per active session),
+            (this week's activity), `activity_calendar` (real per-day
+            attempt counts over the trailing 70 days, for a GitHub-style
+            calendar), `score_trend` (per active session),
             `recent_vs_earlier` (score comparison across session windows,
             if enough sessions), `topics` (from `_topic_stats`),
             `difficulty` (score by difficulty level), `recent_sessions`
@@ -661,6 +769,23 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
     activity_days = {_local_date(a["ts"], tz_offset_minutes) for a in attempts if a["ts"]}
     activity_days.discard(None)
     current_streak, longest_streak = _streak(activity_days, today)
+
+    # GitHub-style activity calendar: real per-day attempt counts over the
+    # trailing CALENDAR_DAYS window, from the same attempt rows used for the
+    # streak above -- not a separate estimate.
+    CALENDAR_DAYS = 70
+    calendar_start = today - timedelta(days=CALENDAR_DAYS - 1)
+    day_counts: Dict[Any, int] = defaultdict(int)
+    for a in attempts:
+        if not a["ts"]:
+            continue
+        d = _local_date(a["ts"], tz_offset_minutes)
+        if d and d >= calendar_start:
+            day_counts[d] += 1
+    activity_calendar = [
+        {"date": (calendar_start + timedelta(days=i)).isoformat(), "count": day_counts.get(calendar_start + timedelta(days=i), 0)}
+        for i in range(CALENDAR_DAYS)
+    ]
     week_start = today - timedelta(days=6)
     week_attempts = [a for a in attempts if a["ts"] and _local_date(a["ts"], tz_offset_minutes) >= week_start]
     week_sessions = {a["session_id"] for a in week_attempts if a["attempt_type"] == "primary"}
@@ -685,6 +810,7 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
                     "duration_minutes": s["duration_minutes"], "num_questions": s["num_questions"]}
 
     all_scores = [a["score"] for a in scored_primary]
+    credits_earned, credits_max_possible = _compute_credits_totals(attempts)
     return {
         "candidate_id": candidate_id,
         "generated_at": now.isoformat(),
@@ -699,11 +825,18 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
             "avg_score": _mean(all_scores),
             "best_score": round(max(all_scores), 4) if all_scores else None,
             "followups_answered": len([a for a in attempts if a["attempt_type"] == "followup"]),
+            # Fixed 5/3/1.5/0 credit scale, summed across every session on record
+            # (see _compute_credits_totals) -- same correctness rules and chain
+            # logic as the per-session report, recomputed from stored attempts
+            # since credits are never written to SQL directly.
+            "credits_earned": credits_earned,
+            "max_possible_credits": credits_max_possible,
         },
         "streak": {"current_days": current_streak, "longest_days": longest_streak,
                    "last_active": max(activity_days).isoformat() if activity_days else None},
         "week": {"sessions": len(week_sessions), "attempts": len([a for a in week_attempts if a["attempt_type"] == "primary"]),
                  "active_days": len(week_days), "window_start": week_start.isoformat(), "window_end": today.isoformat()},
+        "activity_calendar": activity_calendar,
         "score_trend": trend,
         "recent_vs_earlier": comparison,
         "topics": topic_stats,

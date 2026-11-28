@@ -5,6 +5,7 @@ import MonacoEditor from "./MonacoEditor";
 import WaveformBar from "./WaveformBar";
 import DifficultyTracker from "./DifficultyTracker";
 import FeedbackCard from "./FeedbackCard";
+import Celebration from "./Celebration";
 import { useInterviewWS } from "./useInterviewWS";
 import { useVoiceRecorder } from "./useVoiceRecorder";
 import { api } from "./api";
@@ -49,6 +50,21 @@ export default function InterviewRoom({ navigate }) {
   const [hint, setHint]                   = useState(null);
   const [hintLoading, setHintLoading]     = useState(false);
   const [hintUsedFor, setHintUsedFor]     = useState(null);
+  const [milestoneQueue, setMilestoneQueue] = useState([]);     // events seen, not yet shown
+  const [activeMilestone, setActiveMilestone] = useState(null); // event currently displayed
+  const [statsCollapsed, setStatsCollapsed] = useState(true);   // session-info sidebar starts collapsed so the answer panel (esp. the code editor) gets room
+  // Scoring-wait stage shown instead of a plain spinner. "transcribing" starts
+  // at the real stopRecording() call and ends at the real onTranscript callback
+  // (both genuine transitions); "scoring" -> "feedback" is a timed estimate of
+  // where the opaque evaluator-then-Qwen wait roughly splits, since the backend
+  // does not push a distinct event between those two sub-steps.
+  const [processingStage, setProcessingStage] = useState(null);
+  const stageTimerRef = useRef(null);
+  // Raw {action, reason} from the last real "difficulty" WS message, so the
+  // RL decision badge can be formatted (see formatDifficultyReason) only when
+  // stageHint still holds that same reason text -- see render check below.
+  const [lastDifficultyDecision, setLastDifficultyDecision] = useState(null);
+  const shownMilestoneIdsRef = useRef(new Set());                // de-dupe across WS push + reconnect replay
   const timerRef      = useRef(null);
   const feedbackRef   = useRef(null);
   const evalTimeoutRef = useRef(null);
@@ -110,6 +126,8 @@ export default function InterviewRoom({ navigate }) {
     },
     onFeedback: (payload) => {
       if (evalTimeoutRef.current) { clearTimeout(evalTimeoutRef.current); evalTimeoutRef.current = null; }
+      clearTimeout(stageTimerRef.current);
+      setProcessingStage(null);
       setFeedback(payload);
       setAwaitingNext(true);
       setPhase("review");
@@ -118,6 +136,7 @@ export default function InterviewRoom({ navigate }) {
     onDifficulty: ({ new_difficulty, action, reason }) => {
       setDifficulty(new_difficulty);
       setDiffHistory(h => [...h, new_difficulty]);
+      setLastDifficultyDecision({ action, reason });
       if (action === "Baseline") {
         setBaselineDone(false);
         if (reason) setStageHint(reason);
@@ -135,6 +154,15 @@ export default function InterviewRoom({ navigate }) {
       setHintLoading(false);
       setHint(payload?.text || "No hint available for this question.");
     },
+    // The backend already persisted this event before sending it (see
+    // InterviewOrchestrator._check_and_persist_new_milestones) -- queue it for
+    // display; de-dupe since a reconnect-triggered replay (see the effect below)
+    // can legitimately deliver the same unacknowledged event again.
+    onMilestone: (payload) => {
+      if (!payload?.id || shownMilestoneIdsRef.current.has(payload.id)) return;
+      shownMilestoneIdsRef.current.add(payload.id);
+      setMilestoneQueue((q) => [...q, payload]);
+    },
     onEnd: (payload) => {
       setPhase("done");
       clearInterval(timerRef.current);
@@ -146,6 +174,8 @@ export default function InterviewRoom({ navigate }) {
       setHintLoading(false);
       if (phaseRef.current === "evaluating") {
         setPhase("question");
+        clearTimeout(stageTimerRef.current);
+        setProcessingStage(null);
         setStageHint("Evaluation interrupted. Submit your answer again.");
       }
       console.error("[Interview error]", err);
@@ -168,8 +198,49 @@ export default function InterviewRoom({ navigate }) {
     if (connected && showStartScreen) setStartStep(2);
   }, [connected, showStartScreen]);
 
+  // Reconnect replay (Case A in the Phase 7 spec): on (re)connect, fetch anything
+  // already persisted for this session that hasn't been acknowledged yet, so a
+  // disconnect between the celebration showing and the ack landing doesn't lose it.
   useEffect(() => {
-    return () => { if (evalTimeoutRef.current) clearTimeout(evalTimeoutRef.current); };
+    if (!connected || !sessionId) return;
+    api.getSessionMilestones(sessionId)
+      .then(({ events }) => {
+        const pending = (events || []).filter(
+          (e) => !e.acknowledged_at && !shownMilestoneIdsRef.current.has(e.id)
+        );
+        if (pending.length) {
+          pending.forEach((e) => shownMilestoneIdsRef.current.add(e.id));
+          setMilestoneQueue((q) => [...q, ...pending]);
+        }
+      })
+      .catch(() => {}); // best-effort; the live WS push is the primary delivery path
+  }, [connected, sessionId]);
+
+  // Show one celebration at a time, in arrival order.
+  useEffect(() => {
+    if (!activeMilestone && milestoneQueue.length > 0) {
+      setActiveMilestone(milestoneQueue[0]);
+      setMilestoneQueue((q) => q.slice(1));
+    }
+  }, [activeMilestone, milestoneQueue]);
+
+  const handleDismissMilestone = () => {
+    const dismissed = activeMilestone;
+    setActiveMilestone(null);
+    if (dismissed?.id && sessionId) {
+      // Fire-and-forget: if this fails (disconnect mid-ack), Case A above re-shows
+      // the same event (de-duped by id) on the next reconnect -- it is never lost
+      // and the underlying milestone is never double-counted either way, since
+      // acknowledgement is purely a UI dismissal, not part of milestone detection.
+      api.acknowledgeMilestone(sessionId, dismissed.id).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (evalTimeoutRef.current) clearTimeout(evalTimeoutRef.current);
+      clearTimeout(stageTimerRef.current);
+    };
   }, []);
 
   const { isRecording, isPreparing, audioLevel, durationLabel, micError, startRecording, stopRecording } =
@@ -179,16 +250,45 @@ export default function InterviewRoom({ navigate }) {
         setTranscript(prev => prev ? `${prev} ${text}` : text);
         setAudioAnalysis(analysis || null);
         setPhase("evaluating");
+        setProcessingStage("scoring");
+        clearTimeout(stageTimerRef.current);
+        stageTimerRef.current = setTimeout(() => setProcessingStage("feedback"), 1800);
         if (evalTimeoutRef.current) clearTimeout(evalTimeoutRef.current);
         evalTimeoutRef.current = setTimeout(() => {
           if (phaseRef.current === "evaluating") {
             setPhase("question");
+            setProcessingStage(null);
             setStageHint("Evaluation took too long. You can retry.");
           }
         }, 20000);
         send("voice_answer", { transcript: text, question_id: question?.id });
       },
     });
+
+  const handleStopRecording = () => {
+    setProcessingStage("transcribing");
+    stopRecording();
+  };
+
+  // Keyboard shortcut: Space starts/stops recording on the voice panel, so the
+  // candidate never has to reach for the mouse mid-answer. Ignored while any
+  // text input/textarea/the Monaco editor has focus, so it never eats a space
+  // the user typed, and while TTS/evaluation/hint-loading has the mic disabled.
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.code !== "Space" && e.key !== " ") return;
+      if (panel !== PANEL.VOICE || !question || phase === "evaluating" || ttsActive) return;
+      const el = document.activeElement;
+      const tag = el?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || el?.isContentEditable || el?.closest?.(".monaco-editor")) return;
+      e.preventDefault();
+      if (isRecording) handleStopRecording();
+      else if (!isPreparing) startRecording();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel, question, phase, ttsActive, isRecording, isPreparing, startRecording, stopRecording]);
 
   const handleRunCode = async () => {
     if (!code.trim()) return;
@@ -199,6 +299,9 @@ export default function InterviewRoom({ navigate }) {
       send("code_submission", {
         code,
         question_id: question?.id,
+        // Lets the backend dedupe a retried/duplicated WS message against the same
+        // logical submission (survives reconnects, unlike an in-memory flag).
+        client_submission_id: (crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`),
         stdout: result.stdout,
         stderr: result.stderr,
         passed: result.passed,
@@ -265,6 +368,8 @@ export default function InterviewRoom({ navigate }) {
 
   return (
     <div className="interview-page page">
+
+      <Celebration event={activeMilestone} onDismiss={handleDismissMilestone} />
 
       {/* Startup overlay */}
       {showStartScreen && (
@@ -359,8 +464,10 @@ export default function InterviewRoom({ navigate }) {
             session={session}
             baselineDone={baselineDone}
             stageHint={stageHint}
+            lastDifficultyDecision={lastDifficultyDecision}
             ttsActive={ttsActive}
             isThinking={phase === "evaluating"}
+            processingStage={phase === "evaluating" ? processingStage : null}
             onSkip={handleSkip}
             connected={connected}
             onHint={handleRequestHint}
@@ -389,11 +496,11 @@ export default function InterviewRoom({ navigate }) {
             <div className="pill-tabs">
               <button className={`pill-tab ${panel === PANEL.VOICE ? "active" : ""}`}
                 onClick={() => setPanel(PANEL.VOICE)}>
-                🎙️ Voice Answer
+                <Icon name="mic" size={14} /> Voice Answer
               </button>
               <button className={`pill-tab ${panel === PANEL.CODE ? "active" : ""}`}
                 onClick={() => setPanel(PANEL.CODE)}>
-                💻 Code Answer
+                <Icon name="code" size={14} /> Code Answer
               </button>
             </div>
           </div>
@@ -414,6 +521,11 @@ export default function InterviewRoom({ navigate }) {
               </div>
 
               <div className="waveform-container">
+                <div className={`mic-visual-wrap${isRecording ? " active" : ""}`} aria-hidden="true">
+                  <span className="mic-glow-ring" />
+                  <span className="mic-glow-ring mic-glow-ring-2" />
+                  <span className="mic-icon-badge"><Icon name="mic" size={20} /></span>
+                </div>
                 <WaveformBar level={audioLevel} isActive={isRecording} />
               </div>
 
@@ -422,11 +534,11 @@ export default function InterviewRoom({ navigate }) {
                   <button className="btn btn-primary record-btn"
                     onClick={startRecording}
                     disabled={isPreparing || phase === "evaluating" || !question}>
-                    {isPreparing ? <span className="spinner" /> : "🎙️"} Start Recording
+                    {isPreparing ? <span className="spinner" /> : <Icon name="mic" size={16} />} Start Recording
                   </button>
                 ) : (
-                  <button className="btn btn-danger record-btn" onClick={stopRecording}>
-                    ⏹ Stop & Submit
+                  <button className="btn btn-danger record-btn" onClick={handleStopRecording}>
+                    <Icon name="stop" size={16} /> Stop & Submit
                   </button>
                 )}
               </div>
@@ -484,6 +596,7 @@ export default function InterviewRoom({ navigate }) {
 
               <p className="voice-tip" style={{ marginTop: 12 }}>
                 Speak clearly. Explain reasoning aloud — partial answers earn partial credit.
+                {" "}Press <kbd className="kbd-key">Space</kbd> to {isRecording ? "stop & submit" : "start recording"}.
               </p>
             </div>
           )}
@@ -492,31 +605,33 @@ export default function InterviewRoom({ navigate }) {
           {panel === PANEL.CODE && (
             <div className="card code-panel">
               <div className="code-panel-header">
-                <span style={{ fontSize: 12, color: "var(--text-3)", fontFamily: "Syne" }}>
-                  C Language — GCC Sandbox
+                <span className="code-panel-title">
+                  <Icon name="code" size={14} /> C Language — GCC Sandbox
                 </span>
                 <button className="btn btn-primary btn-sm" onClick={handleRunCode} disabled={isRunningCode}>
-                  {isRunningCode ? <span className="spinner" style={{ width: 14, height: 14 }} /> : "▶"} Run Code
+                  {isRunningCode ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Icon name="play" size={13} />} Run Code
                 </button>
               </div>
 
               <div className="editor-wrap">
-                <MonacoEditor value={code} onChange={setCode} height="100%" />
+                <MonacoEditor value={code} onChange={setCode} height="100%" sessionId={sessionId} />
               </div>
 
               {codeResult && (
-                <div className={`code-output ${codeResult.error || codeResult.stderr ? "error" : codeResult.passed ? "passed" : "failed"}`}>
+                <div className={`code-output fade-up ${codeResult.error || codeResult.stderr ? "error" : codeResult.passed ? "passed" : "failed"}`}>
                   {codeResult.passed !== undefined && (
                     <div className="output-status">
-                      {codeResult.passed ? "✅ All test cases passed" : "❌ Some test cases failed"}
+                      <Icon name={codeResult.passed ? "check" : "alert"} size={15}
+                        className={codeResult.passed ? "fc-test-icon-pass" : "fc-test-icon-fail"} />
+                      {codeResult.passed ? "All test cases passed" : "Some test cases failed"}
                     </div>
                   )}
                   {codeResult.stdout && <pre className="output-pre">{codeResult.stdout}</pre>}
                   {codeResult.stderr && <pre className="output-pre error-pre">{codeResult.stderr}</pre>}
                   {codeResult.error  && <pre className="output-pre error-pre">{codeResult.error}</pre>}
                   {codeResult.execution_time_ms && (
-                    <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 6 }}>
-                      ⏱ {codeResult.execution_time_ms}ms
+                    <div className="code-output-timing">
+                      <Icon name="clock" size={12} /> {codeResult.execution_time_ms}ms
                     </div>
                   )}
                 </div>
@@ -524,46 +639,58 @@ export default function InterviewRoom({ navigate }) {
             </div>
           )}
 
-          {/* Sidebar stats */}
-          <div className="sidebar-stats">
-            <div className="card stat-card">
-              <DifficultyTracker current={difficulty} history={diffHistory} />
-            </div>
+          {/* Sidebar stats (collapsible — keeps the answer panel, especially the code editor, visible) */}
+          <button
+            type="button"
+            className="sidebar-stats-toggle"
+            onClick={() => setStatsCollapsed((c) => !c)}
+            aria-expanded={!statsCollapsed}
+          >
+            <span>Session Info</span>
+            <span className={`sidebar-stats-chevron ${statsCollapsed ? "" : "open"}`}>▾</span>
+          </button>
 
-            <div className="card stat-card">
-              <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em", fontFamily: "Syne", fontWeight: 600, marginBottom: 10 }}>
-                Session Progress
+          {!statsCollapsed && (
+            <div className="sidebar-stats">
+              <div className="card stat-card">
+                <DifficultyTracker current={difficulty} history={diffHistory} />
               </div>
-              <div className="progress-bar" style={{ marginBottom: 8 }}>
-                <div className="progress-fill" style={{ width: `${progress}%` }} />
-              </div>
-              <div style={{ fontSize: 12, color: "var(--text-2)" }}>
-                {isFollowup
-                  ? questionProgressLabel({ isFollowup, questionIndex, totalQuestions })
-                  : `${questionIndex} of ${totalQuestions} questions`}
-              </div>
-              {!baselineDone && session?.interview_mode === "demo_rl" && (
-                <div style={{ fontSize: 11, color: "var(--warn)", marginTop: 6 }}>
-                  Baseline phase — RL activates after Q2
-                </div>
-              )}
-              {baselineDone && session?.interview_mode === "demo_rl" && (
-                <div style={{ fontSize: 11, color: "var(--success)", marginTop: 6 }}>
-                  RL adaptive mode active
-                </div>
-              )}
-            </div>
 
-            {candidate && (
               <div className="card stat-card">
                 <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em", fontFamily: "Syne", fontWeight: 600, marginBottom: 10 }}>
-                  Candidate
+                  Session Progress
                 </div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>{candidate.name}</div>
-                <div style={{ fontSize: 12, color: "var(--text-3)" }}>{candidate.college}</div>
+                <div className="progress-bar" style={{ marginBottom: 8 }}>
+                  <div className="progress-fill" style={{ width: `${progress}%` }} />
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-2)" }}>
+                  {isFollowup
+                    ? questionProgressLabel({ isFollowup, questionIndex, totalQuestions })
+                    : `${questionIndex} of ${totalQuestions} questions`}
+                </div>
+                {!baselineDone && session?.interview_mode === "demo_rl" && (
+                  <div style={{ fontSize: 11, color: "var(--warn)", marginTop: 6 }}>
+                    Baseline phase — RL activates after Q2
+                  </div>
+                )}
+                {baselineDone && session?.interview_mode === "demo_rl" && (
+                  <div style={{ fontSize: 11, color: "var(--accent)", marginTop: 6 }}>
+                    RL adaptive mode active
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+
+              {candidate && (
+                <div className="card stat-card">
+                  <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em", fontFamily: "Syne", fontWeight: 600, marginBottom: 10 }}>
+                    Candidate
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{candidate.name}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-3)" }}>{candidate.college}</div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

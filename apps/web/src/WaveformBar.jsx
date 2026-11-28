@@ -31,6 +31,7 @@ export default function WaveformBar({ level = 0, isActive = false, barCount = 20
           background: isActive
             ? `linear-gradient(to top, var(--accent), var(--accent-2))`
             : "var(--border-hi)",
+          filter: isActive ? "drop-shadow(0 0 3px var(--accent-glow))" : "none",
           animationName: isActive ? "waveform" : "none",
           animationDuration: `${timing[i]?.duration ?? 0.7}s`,
           animationTimingFunction: "ease-in-out",

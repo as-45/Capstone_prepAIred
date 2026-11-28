@@ -1,0 +1,48 @@
+.audience-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.audience-card {
+  padding: 22px;
+}
+
+.audience-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--accent-glow);
+  color: var(--accent);
+  margin-bottom: 14px;
+}
+
+.audience-card h3 {
+  font-size: 16px;
+  margin-bottom: 8px;
+}
+
+.audience-card p {
+  font-size: 13.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+  margin: 0;
+}
+
+.audience-cta {
+  padding: 22px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .audience-grid { grid-template-columns: 1fr; }
+  .audience-cta { flex-direction: column; align-items: flex-start; }
+}

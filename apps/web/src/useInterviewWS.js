@@ -53,6 +53,8 @@ export function useInterviewWS(sessionId, handlers = {}) {
           case "session_end":     h.onEnd?.(msg.payload);          break;
           case "code_result":     h.onCodeResult?.(msg.payload);   break;
           case "hint":             h.onHint?.(msg.payload);        break;
+          case "milestone":       h.onMilestone?.(msg.payload);    break;
+          case "comprehensive_feedback": h.onComprehensiveFeedback?.(msg.payload); break;
           case "error":           h.onError?.(msg.payload);        break;
           default:                h.onRaw?.(msg);
 

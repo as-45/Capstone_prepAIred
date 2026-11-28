@@ -4,7 +4,7 @@ import Shell from "./Shell";
 import { api } from "./api";
 import "./TopicSelector.css";
 
-const C_TOPICS = [
+export const C_TOPICS = [
   { id: "pointers", label: "Pointers & Memory", icon: "🧭", desc: "Pointer arithmetic, double pointers, void pointers, memory leaks" },
   { id: "arrays_strings", label: "Arrays & Strings", icon: "📐", desc: "Multi-dim arrays, string manipulation, buffer operations" },
   { id: "functions", label: "Functions & Recursion", icon: "🔁", desc: "Call stack, tail recursion, function pointers, variadic args" },
@@ -16,7 +16,7 @@ const C_TOPICS = [
   { id: "compilation", label: "Compilation & Linking", icon: "🔗", desc: "gcc flags, object files, extern/static, undefined behavior" },
 ];
 
-const DSA_TOPICS = [
+export const DSA_TOPICS = [
   { id: "arrays_algo", label: "Array Algorithms", icon: "📊", desc: "Sliding window, two pointer, prefix sum, Kadane's" },
   { id: "linked_list", label: "Linked Lists", icon: "🔗", desc: "Singly/doubly/circular, fast-slow pointers, reversal" },
   { id: "stacks_queues", label: "Stacks & Queues", icon: "🥞", desc: "Monotonic stack, deque, applications in parsing" },
@@ -110,7 +110,7 @@ export default function TopicSelector({ navigate }) {
 
             <section className="topic-section">
               <div className="section-header">
-                <span className="section-icon" style={{ background: "linear-gradient(135deg, var(--accent-2), #00b8d9)" }}>
+                <span className="section-icon" style={{ background: "linear-gradient(135deg, var(--accent-2), #f5c77e)" }}>
                   DSA
                 </span>
                 <div>

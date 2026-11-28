@@ -138,3 +138,37 @@ def test_validator_distinguishes_infrastructure_failure_from_candidate_failure()
     assert res_malformed["evaluation_status"] == "malformed"
     assert res_malformed["is_infrastructure_failure"] is True
     assert res_malformed["validated_score"] == 0.0
+
+
+@pytest.mark.parametrize("pass_rate,expected", [(0.10, 0.10), (0.25, 0.25), (0.45, 0.30), (0.80, 0.30)])
+def test_validator_caps_memory_limit_score_at_min_030_pass_rate(pass_rate, expected):
+    """A confirmed candidate-caused memory-limit termination caps the score at
+    min(0.30, pass_rate) -- a partial-credit ceiling, not a flat 0.30 regardless of
+    how many tests actually passed before the OOM kill."""
+    validator = ScoreValidator()
+    res = validator.validate(0.95, evidence={"execution_status": "memory_limit", "pass_rate": pass_rate}, is_coding=True)
+    assert res["validated_score"] == pytest.approx(expected, abs=1e-4)
+    assert any(t["rule"] == "memory_limit_cap" for t in res["validation_trace"])
+    # Must never be treated as an infrastructure failure -- it's a candidate-caused cap.
+    assert res["is_infrastructure_failure"] is False
+
+
+def test_validator_memory_limit_cap_does_not_apply_to_non_coding_turns():
+    """The memory-limit cap is coding-specific; a verbal turn's score is untouched
+    even if `execution_status` is (incorrectly) set to memory_limit."""
+    validator = ScoreValidator()
+    res = validator.validate(0.90, evidence={"execution_status": "memory_limit", "pass_rate": 0.10}, is_coding=False)
+    assert res["validated_score"] == 0.90
+    assert not any(t["rule"] == "memory_limit_cap" for t in res["validation_trace"])
+
+
+def test_validator_sandbox_error_is_infrastructure_failure_not_candidate_penalty():
+    """A Docker/sandbox-daemon outage must be flagged as an infrastructure failure and
+    must never be penalized via the coding_execution_penalty multiplier or the
+    memory-limit cap -- it's not something the candidate's code caused."""
+    validator = ScoreValidator()
+    res = validator.validate(0.50, evidence={"execution_status": "sandbox_error", "pass_rate": 0.0}, is_coding=True)
+    assert res["is_infrastructure_failure"] is True
+    assert res["evaluation_status"] == "unavailable"
+    assert res["validated_score"] == 0.50  # unmodified by any coding-penalty rule
+    assert not any(t["rule"] in ("memory_limit_cap", "coding_execution_penalty") for t in res["validation_trace"])

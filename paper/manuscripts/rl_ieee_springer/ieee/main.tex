@@ -1,0 +1,535 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{enumitem}
+\setlist[itemize]{itemsep=1pt, topsep=3pt, parsep=0pt, partopsep=0pt}
+\setlist[enumerate]{itemsep=1pt, topsep=3pt, parsep=0pt, partopsep=0pt}
+
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\begin{document}
+
+\title{Guardrailed Reinforcement Learning for Adaptive Technical-Interview Difficulty:\\
+Architecture, Evaluator Validation, and a Controlled Equivalence Study}
+
+\author{
+\IEEEauthorblockN{Anonymous Author(s)}
+\IEEEauthorblockA{Anonymous Institution\\
+Email: anonymous@example.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Technical-interview practice platforms that adapt question difficulty are usually evaluated as a whole, so a
+learned difficulty-adjustment policy's own contribution is hard to separate from the hand-written safety layer
+that typically surrounds it. We present a hierarchical orchestrator--worker multi-agent system for technical
+interview practice, in which a proximal-policy-optimisation (PPO) controller proposes difficulty changes that
+a rule-based guardrail layer may override, and we report a controlled study of what the learned component adds.
+Using five frozen PPO checkpoints, 40 authored candidate personas and 20 evaluation seeds, the pre-registered
+primary endpoint -- the persona-level difference in mean absolute tracking error between the guardrailed PPO
+controller and a state-blind Constant-Same baseline under the identical guardrail layer -- was $-0.0350$ (95\%
+two-way cluster-bootstrap interval $[-0.0818, +0.0021]$), classified \emph{equivalent} within an author-selected
+margin of $\pm0.12$; superiority was not established, and the classification held across seven sensitivity
+estimates. The guardrail layer, not the learned policy, accounts for essentially all of the improvement over a
+fixed difficulty. Separately, the evaluator that supplies this controller's state signal shows moderate rank
+agreement with human ratings ($\rho = 0.3812$, 95\% CI $[0.158, 0.577]$, 3 raters, 64 constructed answers to 8
+questions) -- exploratory evidence, not a general validity claim. We report this architecture, the evaluator's
+reliability, and the equivalence finding together, and make no claim that the learned policy benefits real
+learners. All evidence is from simulation and a constructed benchmark; no claim about real interview outcomes
+is made.
+\end{abstract}
+
+\begin{IEEEkeywords}
+adaptive difficulty, reinforcement learning, multi-agent systems, equivalence testing, intelligent tutoring,
+technical interviews
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+
+Platforms for technical-interview practice face a one-size-fits-all problem: a fixed question sequence under-
+challenges strong candidates and overwhelms weaker ones. Framing difficulty selection as a sequential decision
+problem motivates reinforcement learning (RL): a controller observes a candidate's running performance and
+chooses whether the next question should be easier, the same, or harder. In practice, such a controller is
+rarely deployed alone -- a hand-written safety layer typically sits between the learned policy and the
+candidate, and the combined system's behaviour does not by itself show what the learned component contributes.
+
+This paper reports a system built around that question rather than one built to claim a positive answer to it.
+We describe (i) a hierarchical orchestrator--worker architecture in which a guardrailed PPO difficulty
+controller is one worker among several (a speech/code evaluator, a score validator, a feedback generator, and
+a question-type policy), and (ii) a controlled study, built on a pre-registered protocol and frozen checkpoints
+already produced for this project, that isolates what the learned policy adds over a trivial, state-blind
+baseline once both run under the same guardrail layer. The study's own registered result is equivalence, not
+benefit: the difference in tracking error between the two policies lies inside a pre-specified margin, and the
+guardrail layer -- not the learned component -- explains essentially all of the improvement over a fixed
+difficulty. We report this honestly, together with a reliability check of the evaluator that supplies the
+controller's state signal, rather than reframe a null result as a success.
+
+\textbf{Contributions.}
+\begin{enumerate}[leftmargin=*]
+\item A precise, code-verified Markov-decision-process formulation of a guardrailed difficulty controller,
+  including reward terms (a configured critical-state bonus/penalty) that an earlier internal summary of this
+  system omitted (Section~\ref{sec:formulation}).
+\item A description of the hierarchical orchestrator--worker multi-agent architecture in which this controller
+  is embedded, and of exactly how far an evaluator's score and a learned policy's reward are actually coupled
+  (Section~\ref{sec:architecture}).
+\item A pre-registered equivalence methodology that isolates a learned policy's contribution from a shared
+  guardrail layer's, applied to five frozen PPO checkpoints against 40 authored personas with three
+  pre-specified sensitivity analyses: the result is equivalence, not superiority
+  (Sections~\ref{sec:setup}--\ref{sec:results}).
+\item A reliability check of the evaluator that supplies this controller's state signal, against human ratings,
+  reported as exploratory, initial evidence rather than a general validity claim (Section~\ref{sec:evaluator}).
+\end{enumerate}
+A fifth, minor point -- that the same architecture's question bank is swappable by topic/id rather than
+hard-coded -- is discussed only as an untested design property (Section~\ref{sec:domain}), since no
+cross-domain study was run.
+
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Adaptive testing and item-response theory.} Computerized adaptive testing (CAT) selects the next item
+from a fitted item-response-theory (IRT) model of examinee ability, typically to minimise measurement error
+for a known, calibrated item bank \todo{cite a CAT/IRT survey verified via Zotero or live search before
+insertion -- none of the 14 references already verified for this project cover CAT/IRT directly}. The system
+here differs in kind: it does not maintain a calibrated ability estimate or a fitted item bank, and its
+``items'' (questions) are evaluated by a learned/rubric-based scorer, not by a response model with known item
+parameters. This is a difference in design lineage, not a claim that one approach is better.
+
+\textbf{RL for personalised education and question sequencing.} Kadam et al.\ report a simulation framework
+benchmarking a heuristic, DQN, PPO, PETS and MBPO policy for adaptive mock-interview tutoring under a common
+simulator, reward, state and seed protocol~\cite{kadam2026}. Riedmann et al.\ review 89 manuscripts on RL in
+education and find only 20\% demonstrate a policy significantly outperforming all baselines (51\% among papers
+with statistical tests)~\cite{riedmann2025}. Doroudi et al.\ review RL for instructional sequencing and report
+that policies constrained by learning-science theory were most successful~\cite{doroudi2019}. Batch RL
+pedagogical policies did not differ significantly from an expert policy in one classroom study~\cite{sanzausin2020};
+a large-scale tutoring study reports effect sizes may often be too small for contextual policies to improve on
+policies giving the same action to all students~\cite{schmucker2025}; RL and greedy heuristics gave similar
+results in a simulated classroom~\cite{jiang2025}; and a trained tutoring policy has been reported to choose one
+action in 99.9\% of its final choices, performing close to a constant heuristic~\cite{che2025}. The present
+study is one further controlled comparison in this heterogeneous setting; none of the above results is evidence
+for this simulator.
+
+\textbf{AI interview-preparation systems.} Commercial and academic mock-interview tools commonly combine speech
+or code evaluation with some difficulty or topic adaptation; \todo{cite 1--2 verified prior interview-prep
+systems if specific ones should be named -- none were pre-verified for this draft, and none is named here to
+avoid an unverified comparison}. This paper's contribution is not a new interview-prep application but a
+controlled study of one adaptation component within such a system.
+
+\textbf{Constraint layers and LLM-as-judge.} In safe RL, a ``shield'' denotes enforcement of a formally
+specified safety property~\cite{alshiekh2018}; the layer studied here is a hand-written, unformalised rule set,
+so we call it an application-level guardrail, not a shield. Pedagogically constrained tutoring policies have
+been compared against post-hoc filtering~\cite{olukola2026}. Separately, the evaluator this system uses to score
+free-text answers (Section~\ref{sec:evaluator}) composites a sentence-embedding similarity score, a concept-coverage
+score and a fine-tuned cross-encoder relevance score -- the cross-encoder plays a role similar to an
+``LLM-as-judge'' reranker, though it is a lighter-weight, task-specific model, not a general-purpose LLM prompted
+for judgment; \todo{cite an LLM-as-judge survey/paper verified via Zotero before insertion, if this comparison
+should be grounded in a specific citation}.
+
+\textbf{Evaluation methodology.} Reporting uncertainty over runs and seeds~\cite{agarwal2021,henderson2018}, and
+equivalence testing with a stated smallest effect of interest~\cite{schuirmann1987,lakens2018}, frame our
+analysis. We identified no external empirical justification for the pre-specified $\pm0.12$ margin used here,
+which is a design choice. Elo-type rating systems provide simple adaptive baselines in educational
+systems~\cite{pelanek2016}; none was run in this study.
+
+\section{System Architecture}
+\label{sec:architecture}
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  node distance=6mm and 8mm,
+  box/.style={draw, rounded corners, align=center, minimum height=8mm, font=\footnotesize, fill=gray!8},
+  hub/.style={box, fill=gray!25, minimum width=24mm},
+  worker/.style={box, minimum width=26mm},
+  arr/.style={-{Latex[length=1.8mm]}}
+]
+  \node[worker] (cand) {Candidate\\(speech / code)};
+  \node[worker, right=of cand] (eval) {Evaluator agent\\(S1/S2/R composite)\\or Coding Sandbox};
+  \node[worker, right=of eval] (val) {Score\\Validator};
+  \node[hub, below=10mm of eval] (orch) {Orchestrator\\(session state, queue)};
+  \node[worker, below left=10mm and 2mm of orch] (rl) {RL Strategy\\(PPO + guardrails)};
+  \node[worker, below=10mm of orch] (qtp) {Question-Type\\Policy};
+  \node[worker, below right=10mm and 2mm of orch] (fb) {Feedback agent\\(local LLM)};
+  \node[worker, left=of orch] (next) {Next question\\served to candidate};
+
+  \draw[arr] (cand) -- (eval);
+  \draw[arr] (eval) -- (val);
+  \draw[arr] (val) -- (orch);
+  \draw[arr] (orch) -- (rl);
+  \draw[arr] (orch) -- (qtp);
+  \draw[arr] (orch) -- (fb);
+  \draw[arr] (rl) -- (next);
+  \draw[arr] (qtp) -- (next);
+  \draw[arr] (next.north) |- (cand.west);
+\end{tikzpicture}%
+}
+\caption{Per-turn call flow (hierarchical orchestrator--worker architecture, not a fully autonomous or
+decentralised multi-agent system). The orchestrator is a hub that sequences a fixed set of specialised workers;
+workers do not communicate with each other directly, and the controller in Section~\ref{sec:formulation}
+is one worker (``RL Strategy'') among several.}
+\label{fig:architecture}
+\end{figure}
+
+The system is a \emph{hierarchical orchestrator--worker} multi-agent architecture (Fig.~\ref{fig:architecture}),
+not a fully autonomous or decentralised one: a single orchestrator (\texttt{InterviewOrchestrator}) owns session
+state, the question queue and turn sequencing, and calls each worker in a fixed order. Per turn: (1) a candidate's
+spoken or coded answer is scored by an evaluator agent (speech) or a sandboxed code executor; (2) a score
+validator checks the result before it is trusted; (3) the orchestrator updates session state (scores, streaks,
+difficulty history); (4) the RL strategy worker proposes a difficulty action, which an application-level
+guardrail layer may override; (5) a question-type policy independently decides whether the next question should
+be coding or verbal; (6) a feedback-generation worker (a local instruction-tuned LLM) produces candidate-facing
+feedback text, with no input path into the evaluator's score. Workers are specialised and bounded: the RL
+strategy worker only ever proposes a difficulty action, never a question-type decision or a score.
+
+\subsection{Evaluator score vs.\ controller reward -- a necessary distinction}
+The evaluator's validated score is consumed by the controller's \emph{state} at both training and deployment
+time, but it is never literally present in the controller's \emph{reward}. At deployment, the frozen checkpoint
+only performs inference ($a_t = \pi_\theta(s_t)$); no reward is computed. All reward computation happened once,
+offline, during training, against a \emph{simulated} candidate's synthetic performance score -- not the real
+evaluator's output, because training never runs the real evaluator/orchestrator pipeline. Any paper or summary
+that says the evaluator's score ``feeds the reward'' is imprecise in exactly this way; we state it precisely
+here because the distinction matters for what the equivalence study in Section~\ref{sec:results} can and cannot
+be attributed to.
+
+\section{Problem Formulation}
+\label{sec:formulation}
+
+The controller is trained as a finite-horizon Markov decision process. The state is
+\[
+s_t = (\mathrm{perf}_t,\ \overline{\mathrm{perf}}_t,\ \mathrm{conf}_t,\ \mathrm{hes}_t,\ t/T,\ d_t) \in [0,1]^6,
+\]
+where $\mathrm{perf}_t$ is the latest performance score, $\overline{\mathrm{perf}}_t$ the rolling mean of the
+last five scores, $\mathrm{conf}_t$/$\mathrm{hes}_t$ confidence/hesitation signals, $t/T$ normalised progress,
+and $d_t$ the current difficulty (continuous in $[0.1,1.0]$ during training; an integer level $1$--$5$ divided
+by $5$ at evaluation/deployment -- training and evaluation use different native difficulty step sizes, a
+documented limitation, Section~\ref{sec:limitations}). The action is $a_t \in \{\textsc{Easier}, \textsc{Same},
+\textsc{Harder}\}$. A fixed application-level guardrail layer $G$ may override the proposed action,
+$\tilde a_t = G(s_t, a_t)$, before it is executed; $G$ applies six priority-ordered rules (G0, G4, G1, G2, G5, G6)
+summarised in Table~\ref{tab:guardrails}.
+
+\begin{table}[t]
+\centering
+\caption{Guardrail layer (unformalised; no safety guarantee claimed).}
+\label{tab:guardrails}
+\footnotesize
+\begin{tabular}{@{}llp{3.9cm}@{}}
+\toprule
+Rule & Forces & Condition \\
+\midrule
+G0 & hold & infrastructure failure \\
+G4 & Easier & $\mathrm{perf}<0.30 \wedge \mathrm{hes}>0.60$ \\
+G1 & Easier & $\mathrm{perf}<0.30 \wedge 0.4 \le d \le 0.7$ \\
+G2 & Same & $\mathrm{conf}<0.30 \wedge \mathrm{hes}>0.70 \wedge \mathrm{perf}<0.80$ \\
+G5 & Same & $0.40 < \mathrm{perf} < 0.65 \wedge \overline{\mathrm{perf}}<0.60$ \\
+G6 & Harder & $\mathrm{perf}\ge0.90 \wedge \mathrm{gap}>0.25 \wedge \neg\text{nervous-expert}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Reward (training only; hybrid mode, the mode used for the frozen study).} Reading the environment's
+reward computation directly (rather than relying on a prior simplified summary of it) gives six active terms,
+not four:
+\begin{align}
+r_t ={}& w_d \cdot c_t + w_o \cdot o_t + w_s \cdot h_t \nonumber\\
+  & + p^{\mathrm{stab}}_t + p^{\mathrm{crit}}_t + p^{\mathrm{persona}}_t, \label{eq:reward}
+\end{align}
+with decision-alignment, outcome and shaping components
+\begin{align}
+c_t &= \begin{cases}+1 & \tilde a_t = a^\ast_t\\-1 & \text{otherwise,}\end{cases}\quad a^\ast_t \text{ a hand-coded oracle rule}\\
+o_t &= \tanh\!\big(\gamma_o \cdot \mathrm{clip}(\Delta\mathrm{perf}_t,\, -\kappa,\, \kappa)\big)\\
+h_t &= \lambda_c\,\mathrm{conf}_t - \lambda_h\,\mathrm{hes}_t - \lambda_r\,\mathrm{tnorm}_t,
+\end{align}
+where $\Delta\mathrm{perf}_t = \mathrm{perf}_t - \mathrm{perf}_{t-1}$,
+a stability penalty (repeated-Easier and oscillation terms, already additive, not a weight times a metric)
+\begin{equation}
+p^{\mathrm{stab}}_t = \rho_1 \cdot \mathbb{1}[\tilde a_{t-1}=\tilde a_t=\textsc{Easier}] + \rho_2 \cdot \mathbb{1}[\mathrm{zigzag}(\tilde a_{t-1}, \tilde a_t)],
+\end{equation}
+a critical-state consistency bonus/penalty (configured and active; omitted from an earlier internal summary of
+this system)
+\begin{equation}
+p^{\mathrm{crit}}_t = \begin{cases}\beta_{\mathrm{match}} & \mathrm{crit}_t \wedge \tilde a_t = a^\ast_t\\\beta_{\mathrm{mismatch}} & \mathrm{crit}_t \wedge \tilde a_t \neq a^\ast_t\\0 & \text{otherwise,}\end{cases}
+\end{equation}
+and a persona-bias correction $p^{\mathrm{persona}}_t$ that is \emph{identically zero for every checkpoint used
+in this study}: the frozen configuration does not override any of the four per-persona bonus constants, which
+default to $0$. With weights as configured for the frozen checkpoints -- $w_d{=}0.60$, $w_o{=}0.30$, $w_s{=}0.10$,
+$\gamma_o{=}5.0$, $\kappa{=}0.2$, $\lambda_c{=}0.4$, $\lambda_h{=}0.3$, $\lambda_r{=}0.2$, $\rho_1{=}\rho_2{=}-0.10$,
+$\beta_{\mathrm{match}}{=}+0.20$, $\beta_{\mathrm{mismatch}}{=}-1.00$ -- the reward is a weighted sum that largely
+imitates a hand-coded oracle rule (the $c_t$ and $p^{\mathrm{crit}}_t$ terms both reward oracle agreement); the
+evaluation metric used in Section~\ref{sec:results} (mean absolute tracking error against an authored persona
+target) is \emph{not} the training objective. $\mathrm{crit}_t$ is true when any of five hand-authored
+``critical'' conditions holds (stuck, weak, nervous-expert, high-performing, or partial-performance patterns);
+we omit the full disjunction here for space and refer to the environment source for the exact predicate.
+
+\textbf{Policy, training, evaluation.} PPO (Stable-Baselines3, \texttt{MlpPolicy}, net $[64,64]$, learning rate
+$3\times10^{-4}$, $\gamma=0.99$, clip range $0.20$), 5 training seeds (42/123/456/789/999), $24{,}576$ timesteps
+per seed, against a single simulated candidate (persona ``normal'', skill $0.60$, target difficulty $3.0$),
+15-turn training episodes with continuous $0.1$ difficulty steps and the guardrail layer active inside the
+training loop. Evaluation uses $T=10$ integer-step turns against 40 authored personas (5 types $\times$ 8 skill
+levels) and 5 evaluation seeds (1001--5005), with 5 deterministic rollouts per checkpoint.
+
+\section{Evaluator Design}
+\label{sec:evaluator}
+
+The evaluator that supplies $\mathrm{perf}_t$ at deployment combines three components:
+\begin{equation}
+\mathrm{Score} = 0.15\, S_1 + 0.35\, S_{2,\mathrm{eff}} + 0.50\, R,
+\end{equation}
+where $S_1$ is SBERT (\texttt{all-MiniLM-L6-v2}) cosine similarity to a reference answer, $S_2$ is FAISS-based
+concept-coverage at cosine threshold $0.30$, $R$ is a fine-tuned cross-encoder's relevance score mapped to
+$[0,1]$, and $S_{2,\mathrm{eff}} = S_2$ unless $R \le 0.30$, in which case $S_{2,\mathrm{eff}} = 0.6\,S_2$ (a
+safety dampening, not an accuracy optimisation). The cross-encoder is a \textbf{partially fine-tuned derivative}
+of \texttt{cross-encoder/ms-marco-MiniLM-L-6-v2} (embeddings and layers 0--3 identical to upstream; layers 4--5,
+pooler and classifier head changed); its training data, code and hyperparameters are not available in the
+project repository, so its provenance is incomplete -- it is not an off-the-shelf model, and we do not call it
+one.
+
+\textbf{Reliability against human ratings (exploratory, initial evidence).} On a constructed benchmark of 64
+answers to 8 questions, authored by the study team and rated by 3 raters, the full composite correlates with
+the human consensus score at Spearman $\rho = 0.3812$ (95\% case-bootstrap CI $[0.158, 0.577]$), Pearson
+$0.4042$, MAE $0.2920$ ($n=64$). The full composite correlates \emph{below} two ablations -- $R$ alone
+($\rho=0.4832$) and $S_1{+}R$ ($\rho=0.4884$) -- so the composite should be read as \emph{safety-hardened}
+(the $S_2$ dampening rule exists to catch a specific failure mode), not as accuracy-optimal. This is moderate
+rank agreement on a small, constructed benchmark, not a general validity claim; the case-level CI treats 64
+answers as independent while the effective topical sample is 8 questions, and a confirmatory benchmark with a
+different protocol is planned but not yet run. A superseded development-pilot number ($\rho=0.6975$, one rater,
+20 answers, 4 topics) is not the current result and is not used here.
+
+\section{Experimental Setup}
+\label{sec:setup}
+
+\textbf{Design.} The pre-registered primary contrast is PPO with the guardrail layer minus Constant-Same (a
+state-blind policy that always proposes \textsc{Same}) with the identical guardrail layer. The statistical unit
+is the persona: for each of 40 authored personas (5 types $\times$ 8 skills, target difficulty $=
+\mathrm{round}(10\cdot\mathrm{skill})/2$), session tracking error is averaged over 20 evaluation seeds, and the
+PPO term is further averaged over the 5 training seeds. The estimate is the mean of the 40 persona-level
+differences; the interval is a two-way cluster bootstrap resampling personas and training seeds with replacement
+($B=10{,}000$, bootstrap seed 42, 95\% percentile interval). Classification rule (pre-specified): equivalent if
+the interval lies entirely inside $(-0.12, +0.12)$; PPO-superior if the upper bound is below $-0.20$;
+PPO-adverse if the lower bound is above $+0.12$; otherwise inconclusive.
+
+\textbf{Baselines.} Fixed (difficulty held at the midpoint, $3.0$), a hand-written threshold heuristic,
+Constant-Same, PPO without guardrails, and PPO with guardrails -- all under the same 10-turn, integer-difficulty
+evaluation protocol.
+
+\textbf{Metrics.} Primary: persona-level mean absolute tracking error against the authored target. Secondary,
+descriptive: guardrail rule-activation and action-override counts; divergence between policies' action
+sequences, executed paths and session errors; volatility (mean absolute per-turn difficulty change) and
+oscillation rate.
+
+\textbf{Sensitivity analyses (pre-specified).} A persona-only bootstrap (checkpoints fixed), a seed-level $t$
+interval ($df{=}4$), and leave-one-training-seed-out, each run once a reproduction gate exactly reproduced the
+primary estimate.
+
+\section{Results and Discussion}
+\label{sec:results}
+
+\begin{table}[t]
+\centering
+\caption{Primary pre-registered result (40 personas $\times$ 5 training seeds).}
+\label{tab:primary}
+\footnotesize
+\begin{tabular}{@{}p{4.4cm}r@{}}
+\toprule
+Quantity & Value \\
+\midrule
+Difference (PPO+G $-$ Constant-Same+G) & $-0.0350$ \\
+95\% two-way cluster-bootstrap interval & $[-0.0818,$ \newline $+0.0021]$ \\
+Equivalence margin; superiority threshold & $\pm0.12$; $-0.20$ \\
+Classification & \textbf{Equivalent} \\
+Mean MAE: Constant-Same+G; PPO+G (descr.) & $1.1039$; $1.0688$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Primary result (Table~\ref{tab:primary}).} The pre-registered difference is $-0.0350$ with a 95\%
+interval of $[-0.0818, +0.0021]$, entirely inside the $\pm0.12$ margin: \emph{equivalent}. The interval's upper
+bound ($+0.0021$) is close to zero; its lower bound is well above the $-0.20$ superiority threshold. All seven
+pre-specified sensitivity estimates (persona-only bootstrap, seed-level $t$, and leave-one-seed-out for each of
+the 5 seeds) remained classified equivalent, with point estimates between $-0.0234$ and $-0.0463$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../../figures/fig_p3_equivalence.pdf}
+\caption{Primary interval and seven sensitivity estimates against the $\pm0.12$ equivalence margin (shaded) and
+the $-0.20$ superiority threshold (dotted). None of the eight intervals crosses into the superiority region.}
+\label{fig:equiv}
+\end{figure}
+
+\textbf{Attribution.} An evaluation-only replay found that Constant-Same \emph{with} the same guardrail layer
+achieves mean tracking error $0.673$ on a five-persona subset -- statistically indistinguishable from PPO+guardrails
+($0.673$--$0.687$ across seeds) -- while a hand-written heuristic (no learning at all) achieves $0.473$, better
+than every PPO variant tested. \textbf{The guardrail layer, not the learned policy, accounts for essentially all
+of the improvement over the Fixed baseline (MAE $1.200$); PPO's contribution under guardrails is not identified
+by this study.}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../../figures/fig_p3_guardrail.pdf}
+\caption{Guardrail accounting, five-persona replay (1250 PPO+guardrail turns): rule activations (45.0\%),
+of which 7.9\% of all turns had the action actually overridden; the remaining activations agreed with the
+proposed action.}
+\label{fig:guardrail}
+\end{figure}
+
+\textbf{Guardrail accounting (Fig.~\ref{fig:guardrail}).} The guardrail activated on 563 of 1250 turns (45.0\%);
+of those, 99 (7.9\% of all turns) changed the selected action, and 464 agreed with the proposal. At least one
+override occurred in 41 of 125 sessions. These activations are rule \emph{matches}, not ``interventions'' in a
+stronger sense: 82.4\% of them were no-ops.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{../../figures/fig_p3_divergence_volatility.pdf}
+\caption{(A) Behavioural divergence between PPO+guardrail and Constant-Same+guardrail across 125 sessions:
+final-action sequences differed in 50, executed difficulty paths in 25, and session tracking error in only 5.
+(B) PPO is more volatile than Constant-Same with or without guardrails.}
+\label{fig:divergence}
+\end{figure}
+
+\textbf{The policies are not behaviourally identical (Fig.~\ref{fig:divergence}).} Despite statistically
+equivalent mean tracking error, the two policies' final-action sequences differ in 50 of 125 sessions (40\%)
+and their executed difficulty paths in 25 (20\%); PPO is also more volatile than Constant-Same under guardrails
+(difference $+0.149$, 95\% CI $[0.067, 0.254]$) and than itself without guardrails ($0.246$ vs.\ $0.080$ mean
+volatility). Zeroing or shuffling the observation raised PPO's tracking error (Table~\ref{tab:secondary}),
+showing the policy is state-dependent -- but state-dependence is not shown to \emph{improve} tracking relative
+to the state-blind baseline, which is exactly the primary result above.
+
+\begin{table}[t]
+\centering
+\caption{Secondary contrasts (MAE differences; no multiplicity control).}
+\label{tab:secondary}
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+Contrast & Difference [95\% CI] \\
+\midrule
+PPO+G, zeroed obs.\ $-$ PPO+G & $+0.370\ [0.091,\ 0.641]$ \\
+PPO+G, shuffled-persona obs.\ $-$ PPO+G & $+0.254\ [0.109,\ 0.414]$ \\
+PPO+G $-$ heuristic+G & $-0.464\ [-0.713,\ -0.226]$ \\
+PPO+G $-$ oracle-rule+G & $-0.107\ [-0.218,\ 0.008]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Why an equivalence result is informative, and what it is not.} The design holds the constraint layer
+fixed, nulls against a state-blind constant, pre-specifies the equivalence rule and three sensitivity analyses
+before running, and separately accounts for behaviour. It is informative because it shows that, for these five
+checkpoints in this simulator, adding a learned policy to a guardrail layer did not measurably change mean
+tracking error, while the policies still differ in action sequences and volatility. It is \emph{not} a product
+success result, does not show PPO is unhelpful in general, and -- because the simulator, personas, target rule
+and comparators are all authored by the study team, and the checkpoints were trained against one simulated
+candidate -- supports no claim about real candidates or real learning outcomes.
+
+\section{Domain Adaptability}
+\label{sec:domain}
+
+The question bank is loaded by topic/id rather than hard-coded into the orchestrator, so the architecture in
+Section~\ref{sec:architecture} is not specific to C/DSA content by construction. No second domain (e.g.\
+medical interview practice) has actually been evaluated with this system, however, so we report this only as an
+untested design property and as future work, not as a demonstrated case study. \todo{if a second-domain pilot
+is run later, report its results here with the same evidentiary standard as Section~\ref{sec:results} --
+do not substitute a plausibility argument for a measured result.}
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+\textbf{Scope.} Simulation only: no human learners, no real-candidate evidence, no evidence of learning
+outcomes. The simulator, persona structure, target-difficulty rule and comparator controllers (heuristic, oracle
+rule, rolling-average controller) are all authored by the study team; the reward's decision-alignment and
+critical-state terms both reward agreement with a hand-coded oracle whose structure matches the evaluation
+target, a coupling this study did not re-audit. The checkpoints were trained against a single simulated
+candidate (39 of 40 grid personas unseen in training); training used continuous $0.1$-difficulty steps and
+15-turn episodes with the guardrail active inside the loop, while evaluation uses 10-turn, integer-difficulty
+steps -- a genuine training/evaluation mismatch. The deployed runtime checkpoint differs from the evaluated
+seed-123 checkpoint; the training candidate's noise was unseeded, so no checkpoint used here can be regenerated.
+No Elo, item-response or computerized-adaptive-testing baseline was run. The $\pm0.12$ equivalence margin and
+$-0.20$ superiority threshold are author-selected design choices without external empirical justification.
+Secondary contrasts have no multiplicity control, and the architecture is orchestrator-centric (a single hub
+sequencing bounded workers), not a decentralised or negotiating multi-agent system -- we make no claim of
+agent autonomy beyond this bounded design. The evaluator's human-reliability check (Section~\ref{sec:evaluator})
+is a small, constructed, exploratory benchmark; rater recruitment, qualifications and consent are not documented
+in the project repository and are not asserted here. \todo{confirm target venue and page limit; this draft
+assumes a standard two-column IEEEtran conference template, 6 pages + references, per paper/README.md's
+``venue TBD'' status.}
+
+\textbf{Future work.} Retrain across a distribution of personas rather than one; add Elo/IRT-style baselines;
+evaluate with real candidates before any learner-facing claim; if a second question-bank domain is evaluated,
+report it with the same pre-registration standard used here.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We described a hierarchical orchestrator--worker architecture for adaptive technical-interview practice and
+reported a controlled, pre-registered study of its learned difficulty component. Under an identical guardrail
+layer, a PPO controller and a state-blind constant policy were statistically equivalent in tracking error
+(difference $-0.0350$, 95\% CI $[-0.0818, +0.0021]$, inside a $\pm0.12$ margin, unchanged across seven
+sensitivity analyses); a non-learned heuristic outperformed both. The two policies nonetheless differ in
+behaviour and volatility. The evaluator supplying the controller's state shows moderate, exploratory agreement
+with human ratings ($\rho=0.3812$). We report equivalence, not benefit, as the honest headline result of this
+study, and make no claim about real learners.
+
+\begin{thebibliography}{14}
+
+\bibitem{kadam2026} S. Kadam, S. Banerjee, J. Christopher, P. T. V. Praveen Kumar, and D. K. Satpathi, ``A
+simulation framework for benchmarking reinforcement learning policies in adaptive mock-interview tutoring,''
+\emph{Simul. Model. Pract. Theory}, vol. 151, Art. no. 103316, Sep. 2026, doi: 10.1016/j.simpat.2026.103316.
+
+\bibitem{riedmann2025} A. Riedmann, P. Schaper, and B. Lugrin, ``Reinforcement learning in education: A
+systematic literature review,'' \emph{Int. J. Artif. Intell. Educ.}, vol. 35, no. 5, pp. 2669--2723, 2025,
+doi: 10.1007/s40593-025-00494-6.
+
+\bibitem{doroudi2019} S. Doroudi, V. Aleven, and E. Brunskill, ``Where's the reward? A review of
+reinforcement learning for instructional sequencing,'' \emph{Int. J. Artif. Intell. Educ.}, vol. 29, no. 4,
+pp. 568--620, 2019, doi: 10.1007/s40593-019-00187-x.
+
+\bibitem{sanzausin2020} M. Sanz Ausin, M. Maniktala, T. Barnes, and M. Chi, ``Exploring the impact of simple
+explanations and agency on batch deep reinforcement learning induced pedagogical policies,'' in \emph{Artificial
+Intelligence in Education (AIED 2020)}, LNCS, Springer, 2020, pp. 472--485, doi: 10.1007/978-3-030-52237-7\_38.
+
+\bibitem{schmucker2025} R. Schmucker, N. Pachapurkar, S. Bala, M. Shah, and T. Mitchell, ``Learning to optimize
+feedback for one million students: Insights from multi-armed and contextual bandits in large-scale online
+tutoring,'' arXiv:2508.00270, 2025.
+
+\bibitem{jiang2025} J. Jiang, K. Hong, E. Kuczynski, and G. Pottie, ``Simulated human learning in a dynamic,
+partially-observed, time-series environment,'' arXiv:2511.15032, 2025.
+
+\bibitem{che2025} L. Che, P. Guo, H. F. Isleem, and Z. Wang, ``The necessity of multimodal feedback for
+learning effective pedagogical policies with reinforcement learning,'' \emph{Sci. Rep.}, vol. 16, 2025,
+doi: 10.1038/s41598-025-29892-5.
+
+\bibitem{olukola2026} O. Olukola and N. Rahimi, ``MC-CPO: Mastery-conditioned constrained policy optimization
+for pedagogically safe intelligent tutoring systems,'' arXiv:2604.04251, 2026.
+
+\bibitem{alshiekh2018} M. Alshiekh, R. Bloem, R. Ehlers, B. K\"onighofer, S. Niekum, and U. Topcu, ``Safe
+reinforcement learning via shielding,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, vol. 32, no. 1, 2018,
+doi: 10.1609/aaai.v32i1.11797.
+
+\bibitem{agarwal2021} R. Agarwal, M. Schwarzer, P. S. Castro, A. C. Courville, and M. G. Bellemare, ``Deep
+reinforcement learning at the edge of the statistical precipice,'' in \emph{Adv. Neural Inf. Process. Syst.},
+vol. 34, 2021.
+
+\bibitem{henderson2018} P. Henderson, R. Islam, P. Bachman, J. Pineau, D. Precup, and D. Meger, ``Deep
+reinforcement learning that matters,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, vol. 32, no. 1, 2018,
+doi: 10.1609/aaai.v32i1.11694.
+
+\bibitem{schuirmann1987} D. J. Schuirmann, ``A comparison of the two one-sided tests procedure and the power
+approach for assessing the equivalence of average bioavailability,'' \emph{J. Pharmacokinet. Biopharm.}, vol.
+15, pp. 657--680, 1987, doi: 10.1007/BF01068419.
+
+\bibitem{lakens2018} D. Lakens, A. M. Scheel, and P. M. Isager, ``Equivalence testing for psychological
+research: A tutorial,'' \emph{Adv. Methods Pract. Psychol. Sci.}, vol. 1, no. 2, pp. 259--269, 2018,
+doi: 10.1177/2515245918770963.
+
+\bibitem{pelanek2016} R. Pel\'anek, ``Applications of the Elo rating system in adaptive educational systems,''
+\emph{Comput. Educ.}, vol. 98, pp. 169--179, 2016, doi: 10.1016/j.compedu.2016.03.017.
+
+\end{thebibliography}
+
+\end{document}

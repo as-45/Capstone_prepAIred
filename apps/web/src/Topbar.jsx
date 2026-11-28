@@ -30,7 +30,7 @@ export default function Topbar({ navigate, showNav = true }) {
               width: 28, height: 28, borderRadius: "50%",
               background: "linear-gradient(135deg, var(--accent), var(--accent-2))",
               display: "flex", alignItems: "center", justifyContent: "center",
-              fontSize: 11, fontWeight: 700, color: "#fff", fontFamily: "Syne"
+              fontSize: 11, fontWeight: 700, color: "var(--accent-ink)", fontFamily: "Syne"
             }}>
               {candidate.name?.[0]?.toUpperCase() || "C"}
             </span>

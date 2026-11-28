@@ -13,6 +13,7 @@ Authoritative C Sandbox implementation using Docker isolation:
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,9 +21,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-
 from .sandbox_policy import validate_source_safety
-
 
 SANDBOX_IMAGE = os.getenv("SANDBOX_DOCKER_IMAGE", "prepaired-c-sandbox:latest")
 DEFAULT_TIMEOUT_SEC = 2.0
@@ -30,7 +29,6 @@ DEFAULT_MEMORY_MB = 128
 DEFAULT_PIDS_LIMIT = 32
 DEFAULT_CPUS = 1.0
 MAX_OUTPUT_BYTES = 65536
-
 
 class DockerCSandbox:
     """
@@ -502,6 +500,7 @@ class DockerCSandbox:
                     "is_mandatory": is_mandatory,
                     "exit_code": retcode,
                     "execution_time_ms": t_dur_ms,
+                    "input": stdin_input if not is_hidden else "(hidden test input)",
                     "stdout": actual_stdout if not is_hidden else "(hidden test output)",
                     "stderr": actual_stderr if not is_hidden else "(hidden test error)",
                     "expected": expected_out if not is_hidden else "(hidden test expected)",
@@ -547,6 +546,111 @@ class DockerCSandbox:
                 "execution_time_ms": round(total_exec_time_ms, 2),
                 "policy_reasons": [],
             }
+
+    def diagnose_syntax(self, code: str, timeout_sec: float = 5.0) -> Dict[str, Any]:
+        """Fast, execution-free syntax/compile-error check for Phase 6 live Monaco
+        diagnostics -- advisory only.
+
+        This NEVER runs the candidate's program, never touches test cases, scores,
+        attempts, or progression, and is completely isolated from
+        `compile_and_execute`: the authoritative compile+run+score pipeline always
+        re-checks everything from scratch on final submission regardless of what
+        this reported. Same sandbox isolation (`--net=none`, dropped caps, non-root,
+        read-only root, CPU/memory/PID limits) as the real compile step, just
+        `-fsyntax-only` instead of a full compile+link, so it's fast enough to run
+        on every debounced keystroke pause without approaching the real pipeline's
+        cost.
+
+        Args:
+            code (str): Candidate C source code (whatever's currently in the editor
+                -- may be incomplete/invalid).
+            timeout_sec (float): Wall-clock timeout for the diagnostic container
+                (default 5.0s; syntax-only checks are much faster than a full
+                compile+link, so this rarely matters).
+
+        Returns:
+            Dict[str, Any]: `status` ("ok"/"compilation_error"/"sandbox_error"/
+                "policy_blocked"), `diagnostics` (list of
+                `{line, column, severity, message}`, severity one of
+                "error"/"warning"/"note", 1-indexed line/column matching Monaco's
+                own convention), `raw_output` (gcc's raw stderr, truncated).
+        """
+        safe, reasons = validate_source_safety(code)
+        if not safe:
+            return {"status": "policy_blocked", "diagnostics": [], "raw_output": "", "policy_reasons": reasons}
+
+        docker_prefix = self._resolve_docker_prefix()
+        if not docker_prefix:
+            return {"status": "sandbox_error", "diagnostics": [], "raw_output": "",
+                    "error": "Docker sandbox daemon is unreachable."}
+
+        with tempfile.TemporaryDirectory(prefix="c_diag_") as tmpdir:
+            tmppath = Path(tmpdir)
+            (tmppath / "solution.c").write_text(code, encoding="utf-8")
+            mount_src = self._to_mount_path(tmppath)
+
+            name = self._new_container_name()
+            cmd = docker_prefix + [
+                "run", "--rm", "--name", name,
+                "--user", "1001:1001",
+                "--net=none",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                f"--cpus={self.cpus}",
+                f"--memory={self.memory_mb}m",
+                f"--memory-swap={self.memory_mb}m",
+                f"--pids-limit={self.pids_limit}",
+                "--read-only",
+                "--tmpfs", "/workspace:rw,exec,size=32m,uid=1001,gid=1001,mode=1777",
+                "-v", f"{mount_src}:/input:ro",
+                self.image_name,
+                "/bin/bash", "-c",
+                "cp /input/solution.c /workspace/solution.c && "
+                "gcc -fsyntax-only -Wall -Wextra -std=c11 /workspace/solution.c",
+            ]
+            try:
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      timeout=timeout_sec, text=True)
+            except subprocess.TimeoutExpired:
+                self._force_remove_container(docker_prefix, name)
+                return {"status": "sandbox_error", "diagnostics": [], "raw_output": "",
+                        "error": f"Diagnostic compile exceeded {timeout_sec}s"}
+            except Exception as exc:
+                return {"status": "sandbox_error", "diagnostics": [], "raw_output": "",
+                        "error": f"Diagnostic runner failed: {exc}"}
+
+            raw = (res.stderr or "").strip()[:MAX_OUTPUT_BYTES]
+            return {
+                "status": "ok" if res.returncode == 0 else "compilation_error",
+                "diagnostics": _parse_gcc_diagnostics(raw),
+                "raw_output": raw,
+            }
+
+
+_GCC_DIAGNOSTIC_RE = re.compile(
+    r"solution\.c:(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>error|warning|note):\s*(?P<message>.+)"
+)
+
+
+def _parse_gcc_diagnostics(gcc_stderr: str) -> List[Dict[str, Any]]:
+    """Parse GCC's standard `file:line:col: severity: message` diagnostic lines
+    into structured `{line, column, severity, message}` dicts (1-indexed, matching
+    Monaco's marker convention) for the editor to render as inline markers.
+
+    Lines that don't match the pattern (continuation lines showing a code snippet
+    or a caret, GCC banner text, etc.) are skipped -- callers that want the exact
+    compiler text can still use the caller's own `raw_output`."""
+    diagnostics: List[Dict[str, Any]] = []
+    for line in gcc_stderr.splitlines():
+        m = _GCC_DIAGNOSTIC_RE.search(line)
+        if m:
+            diagnostics.append({
+                "line": int(m.group("line")),
+                "column": int(m.group("col")),
+                "severity": m.group("severity"),
+                "message": m.group("message").strip(),
+            })
+    return diagnostics
 
 
 def evaluate_c_submission(

@@ -38,6 +38,15 @@
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.02em;
+  animation: verdictPop 0.6s cubic-bezier(.34,1.56,.64,1) both;
+}
+@keyframes verdictPop {
+  0%   { opacity: 0; transform: scale(0.6); }
+  60%  { opacity: 1; transform: scale(1.08); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .verdict-chip { animation: none; }
 }
 
 .report-meta {
@@ -47,6 +56,20 @@
   font-size: 13px;
   color: var(--text-3);
 }
+
+.revise-first-hero {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  max-width: 420px;
+}
+.revise-first-hero .revise-first-label {
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--text-3); font-family: 'Syne', sans-serif;
+}
+.revise-first-hero ol { margin: 6px 0 0; padding-left: 18px; }
+.revise-first-hero li { font-size: 13px; color: var(--text-2); line-height: 1.6; }
 
 .hero-rings {
   display: flex;
@@ -86,7 +109,7 @@
 
 .report-card-header h3 {
   font-family: 'Syne', sans-serif;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 700;
 }
 
@@ -163,6 +186,14 @@
 
 .q-text { font-size: 14px; color: var(--text); line-height: 1.5; margin-bottom: 4px; }
 
+.q-stars {
+  font-size: 13px;
+  letter-spacing: 1px;
+  color: #ffb84f;
+  line-height: 1;
+  align-self: center;
+}
+
 .q-row-right { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 
 .q-score {
@@ -184,6 +215,15 @@
   letter-spacing: 0.05em;
   margin-bottom: 6px;
 }
+
+.qa-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 720px) { .qa-compare { grid-template-columns: 1fr; } }
+.qa-compare-text { font-style: italic; color: var(--text-2); font-size: 13px; line-height: 1.6; margin: 0; }
+.qa-compare-reference { font-style: normal; color: var(--text-1); background: var(--bg-2); padding: 10px 12px; border-radius: 8px; }
+.qa-compare-key { display: flex; gap: 14px; margin-top: 8px; font-size: 11px; color: var(--text-3); }
+.concept-hl { padding: 0 2px; border-radius: 3px; background: transparent; font-style: normal; }
+.concept-hl-good { background: rgba(54,217,143,0.22); color: var(--success); }
+.concept-hl-bad { background: rgba(255,79,106,0.22); color: var(--danger); }
 
 /* Concepts tab */
 .concepts-grid {

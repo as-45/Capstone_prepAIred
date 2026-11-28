@@ -98,7 +98,7 @@
   width: 60px;
   height: 60px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--accent), #7c5aff);
+  background: linear-gradient(135deg, var(--accent), #f5c77e);
   display: flex;
   flex-direction: column;
   align-items: center;

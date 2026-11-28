@@ -305,6 +305,8 @@ class FeedbackAgent:
         turn_number: int = 1,
         attempt_number: int = 1,
         comparison: Optional[dict] = None,
+        execution_status: str = "",
+        test_results: Optional[list] = None,
     ) -> dict:
         """Build the structured feedback dict for one code-submission turn.
 
@@ -330,12 +332,20 @@ class FeedbackAgent:
                 (default 1).
             comparison (Optional[dict]): Prior-attempt comparison info
                 (`score_delta`) when `attempt_number > 1`.
+            test_results (Optional[list]): Per-test-case sandbox detail
+                (`DockerCSandbox.compile_and_execute`'s `test_results`), used
+                to list failed public test cases' input/expected/actual
+                output. Hidden test cases are never detailed, only counted.
 
         Returns:
             dict: `status` (accepted/wrong_answer/compilation_error/
                 sandbox_error), `final_score`, `grade`, `score_breakdown`,
                 `strong_points`, `incorrect_or_incomplete` (list of
-                `{what_was_said, correction, severity}`), `missing_concepts`
+                `{what_was_said, correction, severity}`),
+                `failed_test_cases` (list of `{id, is_hidden, status,
+                input?, expected?, actual?}` for each failed test; public
+                cases carry input/expected/actual, hidden ones don't),
+                `missing_concepts`
                 (always empty here), `how_to_improve`,
                 `communication_tips`, `covered_concepts` (always empty),
                 `trend`, `trend_note`, `justification`, `transcript`
@@ -356,7 +366,9 @@ class FeedbackAgent:
 
         if passed:
             strong_points.append("All test cases passed — functional correctness confirmed")
-        if tests_total > 0:
+        elif tests_total > 0 and tests_passed > 0:
+            # Only claim a pass count as a strength when at least one test actually passed --
+            # "Passed 0/6 test cases" under "What You Got Right" is misleading, not a strength.
             strong_points.append(f"Passed {tests_passed}/{tests_total} test cases")
 
         # Code quality signals
@@ -381,6 +393,25 @@ class FeedbackAgent:
                     "correction": "Trace through the failing cases manually — check boundary conditions",
                     "severity": "major",
                 })
+
+        # Per-test-case detail for every failed test. Public (non-hidden) cases
+        # get full input/expected/actual so the candidate can reproduce the failure;
+        # hidden cases are listed (so the count is visible) but never detailed.
+        failed_test_cases: list[dict] = []
+        for tc in (test_results or []):
+            if tc.get("passed"):
+                continue
+            is_hidden = bool(tc.get("is_hidden"))
+            entry = {
+                "id": tc.get("test_id") or tc.get("id") or "",
+                "is_hidden": is_hidden,
+                "status": tc.get("status", "wrong_answer"),
+            }
+            if not is_hidden:
+                entry["input"] = tc.get("input", "")
+                entry["expected"] = tc.get("expected", "")
+                entry["actual"] = tc.get("stdout", "")
+            failed_test_cases.append(entry)
 
         # Memory-specific checks
         if topic in ("pointers", "memory_management", "linked_list"):
@@ -411,10 +442,31 @@ class FeedbackAgent:
         if "// " not in code and "/* " not in code:
             comm_tips.append("No comments detected — add comments for complex logic and edge case handling")
 
-        if not passed and ("sandbox daemon" in stderr.lower() or "sandbox_error" in stderr.lower() or "docker daemon" in stderr.lower() or "unreachable" in stderr.lower()):
+        execution_status = str(execution_status or "").lower()
+        if execution_status:
+            # Trust the real sandbox classification over stderr-sniffing — the substring
+            # checks below cannot distinguish timeout/memory_limit from a generic failure
+            # (stderr is typically empty for both), so only use them when the caller didn't
+            # already know the real status.
+            status = execution_status
+        elif not passed and ("sandbox daemon" in stderr.lower() or "sandbox_error" in stderr.lower() or "docker daemon" in stderr.lower() or "unreachable" in stderr.lower()):
             status = "sandbox_error"
         else:
             status = "accepted" if passed else ("compilation_error" if "error:" in stderr.lower() or "expected" in stderr.lower() else "wrong_answer")
+
+        _STATUS_MESSAGES = {
+            "timeout": "Execution timed out — your program likely has an infinite loop or is too slow for the input size.",
+            "memory_limit": "Execution exceeded the memory limit — check for unbounded allocation, recursion, or a memory leak.",
+            "runtime_error": "The program crashed at runtime (segmentation fault, division by zero, or similar) before producing a verdict.",
+            "sandbox_error": "The execution sandbox was unavailable — this is an infrastructure issue, not a problem with your code.",
+            "policy_blocked": "The submission was blocked by a safety policy check before execution (e.g. disallowed syscalls or oversized source).",
+        }
+        if status in _STATUS_MESSAGES and not any(status in i.get("what_was_said", "") for i in issues):
+            issues.insert(0, {
+                "what_was_said": _STATUS_MESSAGES[status],
+                "correction": "This is a possible cause based on the execution category reported by the sandbox." if status not in ("sandbox_error", "policy_blocked") else "No candidate action needed — retry once the sandbox is available.",
+                "severity": "major",
+            })
 
         attempt_prefix = ""
         if attempt_number > 1 and comparison:
@@ -435,6 +487,7 @@ class FeedbackAgent:
             "score_breakdown":         {"functional_correctness": round(score, 3), "tests_passed": tests_passed, "tests_total": tests_total},
             "strong_points":           strong_points[:5],
             "incorrect_or_incomplete": issues[:4],
+            "failed_test_cases":       failed_test_cases,
             "missing_concepts":        [],
             "how_to_improve":          tips[:5],
             "communication_tips":      comm_tips[:3],

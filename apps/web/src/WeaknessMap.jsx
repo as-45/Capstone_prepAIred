@@ -27,6 +27,22 @@ function readRatings(cid) {
 
 function RevisionCard({ card, rating, onRate }) {
   const [flipped, setFlipped] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const canSpeak = typeof window !== "undefined" && "speechSynthesis" in window;
+
+  useEffect(() => () => { if (canSpeak) window.speechSynthesis.cancel(); }, [canSpeak]);
+
+  const toggleListen = () => {
+    if (!canSpeak) return;
+    window.speechSynthesis.cancel();
+    if (speaking) { setSpeaking(false); return; }
+    const utterance = new SpeechSynthesisUtterance(`Common mistakes. ${card.common_mistakes.join(". ")}.`);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    window.speechSynthesis.speak(utterance);
+  };
+
   return (
     <div>
       <div className={`flip ${flipped ? "flipped" : ""}`}>
@@ -44,22 +60,35 @@ function RevisionCard({ card, rating, onRate }) {
             <Badge tone="neutral">From question rubric</Badge>
             <p className="small" style={{ whiteSpace: "pre-wrap" }}>{card.reference || "No reference answer stored for this question."}</p>
             {card.common_mistakes.length > 0 && (
-              <div className="tag-list">
-                {card.common_mistakes.map((m, i) => <span key={i} className="tag bad">Common mistake: {m}</span>)}
+              <div className="mistakes-block">
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="small muted" style={{ fontWeight: 600 }}>Common mistakes</span>
+                  {canSpeak && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={toggleListen} aria-pressed={speaking}
+                      title="Listen to the common mistakes read aloud">
+                      <Icon name="volume" size={14} /> {speaking ? "Stop" : "Listen"}
+                    </button>
+                  )}
+                </div>
+                <div className="tag-list">
+                  {card.common_mistakes.map((m, i) => <span key={i} className="tag bad">{m}</span>)}
+                </div>
               </div>
             )}
             <button type="button" className="btn btn-ghost btn-sm" style={{ marginTop: "auto", alignSelf: "flex-start" }}
-              onClick={() => setFlipped(false)} tabIndex={flipped ? 0 : -1}>
+              onClick={() => { setFlipped(false); if (canSpeak) window.speechSynthesis.cancel(); setSpeaking(false); }} tabIndex={flipped ? 0 : -1}>
               <Icon name="flip" size={14} /> Back
             </button>
           </div>
         </div>
       </div>
-      <div className="row wrap" style={{ marginTop: 8 }}>
-        <span className="small muted">How well did you recall it?</span>
-        {[["again", "Not yet"], ["ok", "Mostly"], ["good", "Solid"]].map(([id, label]) => (
-          <button key={id} type="button" className="chip" aria-pressed={rating === id} onClick={() => onRate(id)}>{label}</button>
-        ))}
+      <div style={{ marginTop: 8 }}>
+        <div className="small muted" style={{ marginBottom: 6 }}>How well did you recall it?</div>
+        <div className="row" style={{ flexWrap: "nowrap" }}>
+          {[["again", "Not yet"], ["ok", "Mostly"], ["good", "Solid"]].map(([id, label]) => (
+            <button key={id} type="button" className="chip" aria-pressed={rating === id} onClick={() => onRate(id)}>{label}</button>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -91,10 +120,14 @@ function ConceptDetail({ concept, onClose, onPractice, onCompare, busy, cid, boo
 
       <div className="small muted" style={{ margin: "6px 0" }}>Questions where this showed up</div>
       <div className="list">
-        {concept.related_questions.map((q) => (
+        {(() => {
+          let followUpCount = 0;
+          return concept.related_questions.map((q) => {
+            const label = q.text || `Follow up ${++followUpCount}`;
+            return (
           <div className="list-row" key={q.question_id}>
             <span className="grow">
-              <span className="row-title clamp-2">{q.text || `Question ${q.question_id}`}</span>
+              <span className="row-title clamp-2">{label}</span>
               <span className="row-sub">{q.attempts} attempt{q.attempts === 1 ? "" : "s"}{q.best_score !== null ? ` · best ${pct(q.best_score)}` : ""}</span>
             </span>
             {q.attempts >= 2 && (
@@ -109,7 +142,9 @@ function ConceptDetail({ concept, onClose, onPractice, onCompare, busy, cid, boo
               onChange={(next) => onToggleBookmark(q.question_id, next)}
             />
           </div>
-        ))}
+            );
+          });
+        })()}
       </div>
 
       <button type="button" className="btn btn-primary" style={{ margin: "14px 0" }} disabled={busy}
@@ -160,6 +195,16 @@ export default function WeaknessMap({ navigate }) {
     () => (data?.concepts || []).filter((c) => (filter === "all" || c.classification === filter) && (topic === "all" || c.topic === topic)),
     [data, filter, topic],
   );
+  // Grouped by topic (e.g. "Arrays" -> its concepts), not one long flat list --
+  // each group keeps the list's existing most-missed-first order.
+  const groupedByTopic = useMemo(() => {
+    const groups = new Map();
+    for (const c of visible) {
+      if (!groups.has(c.topic)) groups.set(c.topic, []);
+      groups.get(c.topic).push(c);
+    }
+    return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [visible]);
   const selected = (data?.concepts || []).find((c) => c.key === selectedKey) || null;
 
   const practice = async (concept) => {
@@ -193,15 +238,6 @@ export default function WeaknessMap({ navigate }) {
 
       {data && (
         <div className="stack">
-          <div className="notice">
-            <Icon name="info" size={16} />
-            <span>
-              <strong>Measured, not estimated.</strong> Each concept is counted from stored evaluator results
-              (covered vs missing). A concept is only classified after 2+ observations; fewer than 3 is marked low data.
-              Code answers are excluded{s.code_attempts_excluded ? ` (${s.code_attempts_excluded} skipped)` : ""}.
-            </span>
-          </div>
-
           {s.concepts_tracked === 0 ? (
             <div className="panel">
               <EmptyState icon="target" title="No concept data yet"
@@ -211,12 +247,20 @@ export default function WeaknessMap({ navigate }) {
             </div>
           ) : (
             <>
-              <div className="grid grid-4">
+              {/* "Need more data" is not a real weakness class -- it means too few
+                  observations to classify yet -- so it gets a small footnote
+                  instead of equal billing with the three real classes. */}
+              <div className="grid grid-3">
                 <div className="panel kpi"><div className="kpi-label">Frequently missed</div><div className="kpi-value">{s.frequently_missed}</div></div>
                 <div className="panel kpi"><div className="kpi-label">Partial</div><div className="kpi-value">{s.partial}</div></div>
                 <div className="panel kpi"><div className="kpi-label">Strong</div><div className="kpi-value">{s.strong}</div></div>
-                <div className="panel kpi"><div className="kpi-label">Need more data</div><div className="kpi-value">{s.not_enough_data}</div></div>
               </div>
+              {s.not_enough_data > 0 && (
+                <p className="small faint need-more-data-note">
+                  <Icon name="info" size={13} /> {s.not_enough_data} more concept{s.not_enough_data === 1 ? "" : "s"} seen,
+                  but not yet enough observations to classify.
+                </p>
+              )}
 
               <div className={`split ${selected ? "has-detail" : ""}`}>
                 <section className="panel" aria-labelledby="concepts-h">
@@ -233,25 +277,33 @@ export default function WeaknessMap({ navigate }) {
                     ))}
                   </div>
                   {visible.length === 0 ? <p className="small faint">No concepts match these filters.</p> : (
-                    <div className="list">
-                      {visible.map((c) => {
-                        const meta = CLASS_META[c.classification];
-                        return (
-                          <button key={c.key} type="button" className={`row-btn ${selectedKey === c.key ? "selected" : ""}`}
-                            aria-pressed={selectedKey === c.key} onClick={() => setSelectedKey(c.key)}>
-                            <span className="grow" style={{ minWidth: 0, textAlign: "left" }}>
-                              <span className="row-title clamp-2" style={{ fontWeight: 500 }}>{c.concept}</span>
-                              <span className="row-sub">{c.topic.replace(/_/g, " ")} · {c.observations} obs · last {formatDate(c.last_seen)}</span>
-                              <Meter value={c.coverage_rate} tone={meta.meter} label={`${c.concept} coverage`} height={6} />
-                            </span>
-                            <span className="stack" style={{ gap: 4, alignItems: "flex-end" }}>
-                              <Badge tone={meta.tone}>{meta.label}</Badge>
-                              <OutcomeDots recent={c.recent} />
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    groupedByTopic.map(([topicName, concepts]) => (
+                      <div className="concept-topic-group" key={topicName}>
+                        <div className="concept-topic-group-head">
+                          {topicName.replace(/_/g, " ")}
+                          <span className="badge badge-neutral">{concepts.length}</span>
+                        </div>
+                        <div className="list">
+                          {concepts.map((c) => {
+                            const meta = CLASS_META[c.classification];
+                            return (
+                              <button key={c.key} type="button" className={`row-btn ${selectedKey === c.key ? "selected" : ""}`}
+                                aria-pressed={selectedKey === c.key} onClick={() => setSelectedKey(c.key)}>
+                                <span className="grow" style={{ minWidth: 0, textAlign: "left" }}>
+                                  <span className="row-title clamp-2" style={{ fontWeight: 500 }}>{c.concept}</span>
+                                  <span className="row-sub">{c.observations} obs · last {formatDate(c.last_seen)}</span>
+                                  <Meter value={c.coverage_rate} tone={meta.meter} label={`${c.concept} coverage`} height={6} />
+                                </span>
+                                <span className="stack" style={{ gap: 4, alignItems: "flex-end" }}>
+                                  <Badge tone={meta.tone}>{meta.label}</Badge>
+                                  <OutcomeDots recent={c.recent} />
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))
                   )}
                 </section>
                 {selected && (

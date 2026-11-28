@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import { api } from "./api";
-import { BAND_META, Badge, EmptyState, ErrorState, Icon, LineChart, Meter, Skeleton, formatDate, formatDateTime, pct, tzOffsetMinutes, useAsync } from "./ui";
+import { BAND_META, Badge, EmptyState, ErrorState, Icon, LineChart, Meter, Skeleton, formatDate, formatDateTime, movingAverage, pct, tzOffsetMinutes, useAsync } from "./ui";
 
 function Delta({ value }) {
   if (value === null || value === undefined) return <span className="faint">—</span>;
@@ -111,8 +111,18 @@ export default function Analytics({ navigate }) {
             </div>
             {data.attempt_timeline.length === 0
               ? <p className="small faint">No scored answers yet.</p>
-              : <LineChart ariaLabel="Score for each answered question"
-                  points={data.attempt_timeline.map((t) => ({ label: formatDate(t.date), value: t.score, detail: `${t.topic.replace(/_/g, " ")}${t.difficulty ? ` · difficulty ${t.difficulty}` : ""}` }))} />}
+              : (
+                <>
+                  <LineChart ariaLabel="Score for each answered question"
+                    points={data.attempt_timeline.map((t) => ({ label: formatDate(t.date), value: t.score, detail: `${t.topic.replace(/_/g, " ")}${t.difficulty ? ` · difficulty ${t.difficulty}` : ""}` }))}
+                    secondary={data.attempt_timeline.length >= 2
+                      ? movingAverage(data.attempt_timeline.map((t) => t.score)).map((v, i) => ({ label: formatDate(data.attempt_timeline[i].date), value: v, detail: "3-answer moving average" }))
+                      : undefined} />
+                  {data.attempt_timeline.length >= 2 && (
+                    <div className="legend" style={{ marginTop: 8 }}><span><i className="legend-dot-accent2" />Dashed teal: 3-answer moving average</span></div>
+                  )}
+                </>
+              )}
           </section>
 
           <div className="grid grid-2">

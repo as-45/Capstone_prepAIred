@@ -132,19 +132,20 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
                         strong_points TEXT DEFAULT '[]',
                         evaluation_confidence REAL DEFAULT 0.85,
                         feedback_json TEXT DEFAULT '{}',
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        client_submission_id TEXT
                     );
                     """
                 )
                 conn.execute(
                     """
-                    CREATE INDEX IF NOT EXISTS idx_attempts_candidate_question 
+                    CREATE INDEX IF NOT EXISTS idx_attempts_candidate_question
                     ON question_attempts(candidate_id, question_id);
                     """
                 )
                 conn.execute(
                     """
-                    CREATE INDEX IF NOT EXISTS idx_attempts_candidate_question_best 
+                    CREATE INDEX IF NOT EXISTS idx_attempts_candidate_question_best
                     ON question_attempts(candidate_id, question_id, is_best);
                     """
                 )
@@ -152,6 +153,18 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
                     """
                     CREATE INDEX IF NOT EXISTS idx_attempts_session
                     ON question_attempts(session_id);
+                    """
+                )
+
+                # Additive migration for databases created before client_submission_id existed
+                # (CREATE TABLE IF NOT EXISTS above is a no-op on an already-existing table).
+                existing_cols = {row["name"] for row in conn.execute("PRAGMA table_info(question_attempts);").fetchall()}
+                if "client_submission_id" not in existing_cols:
+                    conn.execute("ALTER TABLE question_attempts ADD COLUMN client_submission_id TEXT;")
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_attempts_submission_idempotency
+                    ON question_attempts(session_id, question_id, client_submission_id);
                     """
                 )
 
@@ -176,6 +189,26 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
 
                 conn.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS milestone_events (
+                        id TEXT PRIMARY KEY,
+                        candidate_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        milestone_key TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        acknowledged_at TEXT,
+                        UNIQUE(session_id, milestone_key)
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_milestone_events_session
+                    ON milestone_events(session_id);
+                    """
+                )
+
+                conn.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS study_goals (
                         candidate_id TEXT PRIMARY KEY REFERENCES candidates(id),
                         target_date TEXT DEFAULT '',
@@ -185,8 +218,188 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
                     );
                     """
                 )
+
+                # One row per (session, root question): a root question is the
+                # original (non-follow-up) question whose follow-up-2 completion
+                # triggers comprehensive-feedback generation. The UNIQUE
+                # constraint is the idempotency guarantee -- a reconnect or
+                # duplicate trigger check-before-insert never creates a second
+                # row or a second LLM call for the same root question.
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS comprehensive_feedback (
+                        id TEXT PRIMARY KEY,
+                        candidate_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        question_id TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        report_json TEXT DEFAULT '{}',
+                        error_message TEXT DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(session_id, question_id)
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_comprehensive_feedback_session
+                    ON comprehensive_feedback(session_id, question_id);
+                    """
+                )
         finally:
             conn.close()
+
+
+# ── Comprehensive feedback (second-follow-up completion) ───────────────────────
+
+def claim_comprehensive_feedback_slot(
+    candidate_id: str, session_id: str, question_id: str, db_path: Optional[Path | str] = None,
+) -> Optional[str]:
+    """Atomically claim the right to generate comprehensive feedback for a
+    (session, root question) pair, or report that it's already claimed.
+
+    This is the idempotency guard: a reconnect, a duplicate WS event, or a
+    retried trigger check must never cause a second LLM call or a second
+    persisted report for the same root question.
+
+    Args:
+        candidate_id (str): Candidate ID.
+        session_id (str): Session ID.
+        question_id (str): The ROOT (non-follow-up) question's id.
+        db_path (Optional[Path | str]): Database file path override.
+
+    Returns:
+        Optional[str]: The new row's `id` if this call won the claim (caller
+            should proceed to generate and then call
+            `save_comprehensive_feedback`); `None` if a row already exists
+            for this (session, question_id) pair (caller should read the
+            existing row instead via `get_comprehensive_feedback`).
+    """
+    rid = str(uuid.uuid4())
+    now_iso = datetime.now(UTC).isoformat()
+    with _LOCK:
+        conn = get_connection(db_path)
+        try:
+            with conn:
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO comprehensive_feedback
+                            (id, candidate_id, session_id, question_id, status, report_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, 'generating', '{}', ?, ?);
+                        """,
+                        (rid, str(candidate_id), str(session_id), str(question_id), now_iso, now_iso),
+                    )
+                    return rid
+                except sqlite3.IntegrityError:
+                    return None
+        finally:
+            conn.close()
+
+
+def save_comprehensive_feedback(
+    session_id: str, question_id: str, status: str, report: Optional[Dict[str, Any]] = None,
+    error_message: str = "", db_path: Optional[Path | str] = None,
+) -> None:
+    """Update the status/result of a claimed comprehensive-feedback row.
+
+    Args:
+        session_id (str): Session ID.
+        question_id (str): The root question's id.
+        status (str): One of "generating", "completed", "failed".
+        report (Optional[Dict[str, Any]]): The generated report dict, stored
+            as JSON, when `status == "completed"`.
+        error_message (str): Short failure reason, when `status == "failed"`.
+        db_path (Optional[Path | str]): Database file path override.
+    """
+    now_iso = datetime.now(UTC).isoformat()
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                UPDATE comprehensive_feedback
+                SET status = ?, report_json = ?, error_message = ?, updated_at = ?
+                WHERE session_id = ? AND question_id = ?;
+                """,
+                (status, json.dumps(report or {}), error_message, now_iso, str(session_id), str(question_id)),
+            )
+    finally:
+        conn.close()
+
+
+def get_comprehensive_feedback(
+    session_id: str, question_id: str, db_path: Optional[Path | str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fetch the comprehensive-feedback row for a (session, root question) pair.
+
+    Args:
+        session_id (str): Session ID.
+        question_id (str): The root question's id.
+        db_path (Optional[Path | str]): Database file path override.
+
+    Returns:
+        Optional[Dict[str, Any]]: `{status, report, error_message, created_at,
+            updated_at}`, or `None` if no row exists for this pair.
+    """
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT status, report_json, error_message, created_at, updated_at
+            FROM comprehensive_feedback WHERE session_id = ? AND question_id = ?;
+            """,
+            (str(session_id), str(question_id)),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    d = dict(row)
+    try:
+        d["report"] = json.loads(d.pop("report_json") or "{}")
+    except (TypeError, ValueError):
+        d["report"] = {}
+        d.pop("report_json", None)
+    return d
+
+
+def list_comprehensive_feedback_for_session(
+    session_id: str, db_path: Optional[Path | str] = None,
+) -> List[Dict[str, Any]]:
+    """List all comprehensive-feedback rows for a session (e.g. for a page
+    refresh that needs to know which root questions already have a report).
+
+    Args:
+        session_id (str): Session ID.
+        db_path (Optional[Path | str]): Database file path override.
+
+    Returns:
+        List[Dict[str, Any]]: One dict per row, same shape as
+            `get_comprehensive_feedback`'s return value, plus `question_id`.
+    """
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT question_id, status, report_json, error_message, created_at, updated_at
+            FROM comprehensive_feedback WHERE session_id = ?;
+            """,
+            (str(session_id),),
+        ).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for row in rows:
+        d = dict(row)
+        try:
+            d["report"] = json.loads(d.pop("report_json") or "{}")
+        except (TypeError, ValueError):
+            d["report"] = {}
+            d.pop("report_json", None)
+        out.append(d)
+    return out
 
 
 # ── Candidate Identity ────────────────────────────────────────────────────────
@@ -459,11 +672,39 @@ def save_attempt(
     incorrect = attempt_data.get("incorrect_claims", [])
     strong = attempt_data.get("strong_points", [])
     feedback = attempt_data.get("feedback_json", {})
+    client_submission_id = attempt_data.get("client_submission_id") or None
 
     with _LOCK:
         conn = get_connection(db_path)
         try:
             with conn:
+                # 0. Idempotency: a duplicate/retried request carrying the same
+                # client-generated submission id for this (session, question) must not
+                # create a second row or re-increment attempt counts — return the
+                # already-recorded attempt instead. Survives reconnects/backend restarts
+                # because this is a DB check, not an in-memory flag.
+                if client_submission_id:
+                    existing = conn.execute(
+                        """
+                        SELECT * FROM question_attempts
+                        WHERE session_id = ? AND question_id = ? AND client_submission_id = ?
+                        LIMIT 1;
+                        """,
+                        (sid, qid, client_submission_id),
+                    ).fetchone()
+                    if existing is not None:
+                        existing_dict = _decode_attempt_row(existing)
+                        current_best = _authoritative_best(conn, cid, qid) if atype == "primary" else None
+                        return {
+                            "attempt_id": existing_dict["id"],
+                            "attempt_number": existing_dict["attempt_number"],
+                            "session_attempt_number": existing_dict["session_attempt_number"],
+                            "is_best": bool(existing_dict["is_best"]),
+                            "previous_best": current_best,
+                            "current_best": current_best,
+                            "duplicate_submission": True,
+                        }
+
                 # 1. Determine lifetime attempt number for this (candidate, question)
                 count_row = conn.execute(
                     """
@@ -495,8 +736,9 @@ def save_attempt(
                         attempt_number, session_attempt_number, attempt_type, parent_question_id,
                         answer_type, transcript, code_submitted, raw_score, validated_score,
                         is_best, covered_concepts, missing_concepts, incorrect_claims,
-                        weakest_gap, strong_points, evaluation_confidence, feedback_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        weakest_gap, strong_points, evaluation_confidence, feedback_json, created_at,
+                        client_submission_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         aid,
@@ -522,6 +764,7 @@ def save_attempt(
                         float(attempt_data.get("evaluation_confidence", 0.85)),
                         json.dumps(feedback) if isinstance(feedback, (dict, list)) else str(feedback),
                         now_iso,
+                        client_submission_id,
                     ),
                 )
 
@@ -956,3 +1199,97 @@ def get_candidate_history(candidate_id: str, db_path: Optional[Path | str] = Non
         return [dict(r) for r in rows]
     finally:
         conn.close()
+
+
+# ── Milestone events (Phase 5/7 derived-progression celebration layer) ──────
+#
+# These are purely a persisted record of a derived label becoming true (see
+# agents.orchestrator.interview_orchestrator._compute_milestones) -- they never
+# drive any adaptive decision. The UNIQUE(session_id, milestone_key) constraint is
+# the idempotency mechanism: a duplicate create for the same session+milestone is
+# a no-op, not a second row, which is what makes "duplicate event generation is
+# prevented" and "safe to replay after a restart" hold without any in-memory flag.
+
+def create_milestone_event(
+    candidate_id: str,
+    session_id: str,
+    milestone_key: str,
+    db_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Persist a newly-achieved milestone for this session, idempotently.
+
+    Args:
+        candidate_id (str): Candidate ID.
+        session_id (str): Session ID.
+        milestone_key (str): One of the boolean keys from `_compute_milestones`
+            (e.g. "completed_easy", "reached_hard").
+        db_path (Optional[Path | str]): Database file path override.
+
+    Returns:
+        Dict[str, Any]: The event row (`id`, `candidate_id`, `session_id`,
+            `milestone_key`, `created_at`, `acknowledged_at`) and `is_new` (bool,
+            True only if this call actually inserted it -- False if the same
+            session+milestone was already recorded, e.g. by a duplicate
+            finalization call).
+    """
+    with _LOCK:
+        conn = get_connection(db_path)
+        try:
+            with conn:
+                eid = str(uuid.uuid4())
+                now_iso = datetime.now(UTC).isoformat()
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO milestone_events
+                        (id, candidate_id, session_id, milestone_key, created_at, acknowledged_at)
+                    VALUES (?, ?, ?, ?, ?, NULL);
+                    """,
+                    (eid, str(candidate_id), str(session_id), str(milestone_key), now_iso),
+                )
+                is_new = cur.rowcount > 0
+                row = conn.execute(
+                    "SELECT * FROM milestone_events WHERE session_id = ? AND milestone_key = ?;",
+                    (str(session_id), str(milestone_key)),
+                ).fetchone()
+                result = dict(row)
+                result["is_new"] = is_new
+                return result
+        finally:
+            conn.close()
+
+
+def get_milestone_events(session_id: str, db_path: Optional[Path | str] = None) -> List[Dict[str, Any]]:
+    """All milestone events for a session, oldest first (for reconnect delivery of
+    any event the client hasn't acknowledged yet)."""
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM milestone_events WHERE session_id = ? ORDER BY created_at ASC;",
+            (str(session_id),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def acknowledge_milestone_event(event_id: str, db_path: Optional[Path | str] = None) -> Optional[Dict[str, Any]]:
+    """Mark a milestone event acknowledged. Idempotent: re-acknowledging an
+    already-acknowledged event just returns it unchanged rather than erroring or
+    overwriting the original acknowledgement timestamp.
+
+    Returns:
+        Optional[Dict[str, Any]]: The event row after the update, or None if
+            `event_id` doesn't exist.
+    """
+    with _LOCK:
+        conn = get_connection(db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE milestone_events SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL;",
+                    (datetime.now(UTC).isoformat(), str(event_id)),
+                )
+                row = conn.execute("SELECT * FROM milestone_events WHERE id = ?;", (str(event_id),)).fetchone()
+                return dict(row) if row else None
+        finally:
+            conn.close()

@@ -10,7 +10,20 @@
  */
 
 import { useState, useEffect } from "react";
+import { Icon, Meter } from "./ui";
 import "./FeedbackCard.css";
+
+// Letter grade -> qualitative band, reusing the same three-tier language as
+// the rest of the app (BAND_META in ui.jsx) instead of a raw grade letter or
+// score -- the "at a glance" strip must stay within the existing no-raw-score
+// design (see the ui_fixes test forbidding "Grade X"/percentages below).
+const GRADE_BAND = {
+  A: { label: "Strong", tone: "success" },
+  B: { label: "Strong", tone: "success" },
+  C: { label: "Developing", tone: "warn" },
+  D: { label: "Needs work", tone: "danger" },
+  F: { label: "Needs work", tone: "danger" },
+};
 
 const TREND_META = {
   improving: { icon: "↑", color: "var(--success)", label: "Improving" },
@@ -223,6 +236,10 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
 
   const strong = Array.isArray(feedback.strong_points) ? feedback.strong_points : [];
   const errors = Array.isArray(feedback.incorrect_or_incomplete) ? feedback.incorrect_or_incomplete : [];
+  const failedTestCases = Array.isArray(feedback.failed_test_cases) ? feedback.failed_test_cases : [];
+  const testsTotal = typeof feedback.tests_total === "number" ? feedback.tests_total : null;
+  const testsPassed = typeof feedback.tests_passed === "number" ? feedback.tests_passed : null;
+  const isCodingTurn = testsTotal !== null && testsTotal > 0;
   const missing = Array.isArray(feedback.missing_concepts) ? feedback.missing_concepts : [];
   const covered = Array.isArray(feedback.covered_concepts) ? feedback.covered_concepts : [];
   const rawImprove = Array.isArray(feedback.how_to_improve) ? feedback.how_to_improve : [];
@@ -274,6 +291,21 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
         </div>
       </div>
 
+      {/* ── At a glance: one strength + one gap, before the full breakdown ── */}
+      {(strong.length > 0 || missing.length > 0) && (
+        <div className="fc-glance">
+          {feedback.grade && GRADE_BAND[feedback.grade] && (
+            <span className={`badge badge-${GRADE_BAND[feedback.grade].tone}`}>{GRADE_BAND[feedback.grade].label}</span>
+          )}
+          {strong[0] && (
+            <span className="fc-glance-item fc-glance-good"><span aria-hidden="true">✓</span> {strong[0]}</span>
+          )}
+          {missing[0] && (
+            <span className="fc-glance-item fc-glance-bad"><span aria-hidden="true">○</span> {missing[0]}</span>
+          )}
+        </div>
+      )}
+
       {/* ── Strong Points ───────────────────────────────────── */}
       {strong.length > 0 && (
         <div className="fc-section">
@@ -286,6 +318,60 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* ── Test Cases (coding turns only) ──────────────────── */}
+      {isCodingTurn && (
+        <div className="fc-section">
+          <SectionHeader icon="🧪" title="Test Cases" color={testsPassed > 0 ? "var(--success)" : "var(--danger)"} />
+          <div className="fc-test-summary" style={{ marginBottom: failedTestCases.length > 0 ? 10 : 0 }}>
+            <Icon name={testsPassed === testsTotal && testsTotal > 0 ? "check" : "alert"} size={15}
+              className={testsPassed === testsTotal && testsTotal > 0 ? "fc-test-icon-pass" : "fc-test-icon-fail"} />
+            <span className={`badge ${testsPassed === testsTotal ? "badge-success" : testsPassed > 0 ? "badge-warn" : "badge-danger"}`} style={{ fontSize: 12, fontWeight: 700 }}>
+              {testsPassed}/{testsTotal} test cases passed
+            </span>
+            {testsTotal > 0 && (
+              <div className="fc-test-meter">
+                <Meter value={testsPassed / testsTotal} tone={testsPassed === testsTotal ? "success" : testsPassed > 0 ? "warn" : "danger"} height={6} label="Test cases passed" />
+              </div>
+            )}
+          </div>
+          {failedTestCases.length > 0 && (
+            <div className="fc-error-list">
+              {failedTestCases.map((tc, i) => (
+                <div key={tc.id || i} className="fc-error-item major fade-up" style={{ animationDelay: `${i * 0.06}s` }}>
+                  <div className="fc-error-top">
+                    <span className="fc-error-said"><Icon name="alert" size={13} className="fc-test-icon-fail" /> Test {tc.id || i + 1}{tc.is_hidden ? " (hidden)" : ""}</span>
+                    <span className="badge badge-danger">{(tc.status || "failed").replace(/_/g, " ")}</span>
+                  </div>
+                  {tc.is_hidden ? (
+                    <div className="fc-error-fix">
+                      <span className="fc-fix-arrow">→</span>
+                      Hidden test case — input and expected output aren&apos;t shown.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                      <div>
+                        <div style={{ fontSize: 11, color: "var(--text-3)", marginBottom: 2 }}>Input</div>
+                        <pre className="code-snippet" style={{ margin: 0 }}>{tc.input || "(empty)"}</pre>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, color: "var(--text-3)", marginBottom: 2 }}>Expected Output</div>
+                        <pre className="code-snippet" style={{ margin: 0 }}>{tc.expected || "(empty)"}</pre>
+                      </div>
+                      {tc.actual && (
+                        <div>
+                          <div style={{ fontSize: 11, color: "var(--text-3)", marginBottom: 2 }}>Your Output</div>
+                          <pre className="code-snippet" style={{ margin: 0 }}>{tc.actual}</pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

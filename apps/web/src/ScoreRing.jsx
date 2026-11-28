@@ -1,7 +1,10 @@
+import { useCountUp } from "./ui";
+
 export default function ScoreRing({ score = 0, size = 96, label = "", color = "var(--accent)" }) {
   const r = (size / 2) - 8;
   const circ = 2 * Math.PI * r;
   const fill = circ * (1 - score / 100);
+  const animatedScore = useCountUp(score);
 
   return (
     <div className="score-ring-wrap">
@@ -18,7 +21,7 @@ export default function ScoreRing({ score = 0, size = 96, label = "", color = "v
       </svg>
       <div style={{ marginTop: -size / 2 - 4, textAlign: "center" }}>
         <div style={{ fontFamily: "Syne", fontWeight: 800, fontSize: size * 0.22, color }}>
-          {Math.round(score)}
+          {animatedScore}
         </div>
         {label && <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>{label}</div>}
       </div>
