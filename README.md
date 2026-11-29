@@ -130,6 +130,7 @@ python -m services.qwen.app
 # Terminal 2: Evaluator Microservice (Port 5000)
 python services/evaluator/app.py
 
+
 # Terminal 3: FastAPI Backend Server (Port 8000)
 python -m uvicorn apps.backend.main:app --host 0.0.0.0 --port 8000 --reload
 
@@ -209,4 +210,7 @@ Untrusted candidate C code executes in an isolated Docker container (`Dockerfile
   journal={IEEE Transactions on Learning Technologies (Under Review)},
   year={2026}
 }
+
+
+added this line to test.
 ```
