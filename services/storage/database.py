@@ -247,6 +247,53 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
                     ON comprehensive_feedback(session_id, question_id);
                     """
                 )
+
+                # Phase 1 (evidence tracking): one row per (question_attempt, concept)
+                # pair. A single verbal attempt's covered/missing concepts expand into
+                # multiple rows here, since classification is per-concept, not
+                # per-attempt. This is DERIVED/expanded evidence, not a duplicate of
+                # question_attempts -- it adds `concept_key`/`primary_question_id`/
+                # `is_followup`, none of which question_attempts carries directly.
+                # Purely additive: never read by any existing feature, so it cannot
+                # change existing scoring/credit/report behavior.
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS concept_evidence_events (
+                        id TEXT PRIMARY KEY,
+                        candidate_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        attempt_id TEXT NOT NULL,
+                        question_id TEXT NOT NULL,
+                        primary_question_id TEXT NOT NULL,
+                        topic TEXT NOT NULL,
+                        concept_key TEXT NOT NULL,
+                        concept_display TEXT NOT NULL,
+                        difficulty INTEGER,
+                        outcome TEXT NOT NULL,
+                        attempt_type TEXT NOT NULL DEFAULT 'primary',
+                        is_followup INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_concept_evidence_candidate_topic_concept
+                    ON concept_evidence_events(candidate_id, topic, concept_key);
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_concept_evidence_session
+                    ON concept_evidence_events(session_id);
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_concept_evidence_attempt
+                    ON concept_evidence_events(attempt_id);
+                    """
+                )
         finally:
             conn.close()
 
@@ -800,6 +847,114 @@ def save_attempt(
                 }
         finally:
             conn.close()
+
+
+# ── Phase 1: concept evidence (evidence tracking & question-bank coverage) ──
+
+def save_concept_evidence_events(
+    events: List[Dict[str, Any]],
+    db_path: Optional[Path | str] = None,
+) -> int:
+    """Persist a batch of per-concept evidence events for one attempt in one transaction.
+
+    Purely additive to `question_attempts` -- this never mutates an existing
+    row or table, so it cannot change any existing scoring, credit, or report
+    behavior. Idempotency is the caller's responsibility (the orchestrator
+    only calls this once per successful `save_attempt`).
+
+    Args:
+        events (List[Dict[str, Any]]): Each event needs `candidate_id`,
+            `session_id`, `attempt_id`, `question_id`, `primary_question_id`,
+            `topic`, `concept_key`, `concept_display`, `outcome`
+            ("covered"/"missing"), `attempt_type`, `is_followup`; `id`,
+            `difficulty`, `created_at` are optional (generated if absent).
+        db_path (Optional[Path | str]): Database file path override.
+
+    Returns:
+        int: Number of rows inserted.
+    """
+    if not events:
+        return 0
+    now_iso = datetime.now(UTC).isoformat()
+    rows = []
+    for e in events:
+        rows.append((
+            str(e.get("id") or uuid.uuid4()),
+            str(e["candidate_id"]),
+            str(e["session_id"]),
+            str(e["attempt_id"]),
+            str(e["question_id"]),
+            str(e.get("primary_question_id") or e["question_id"]),
+            str(e.get("topic", "")),
+            str(e["concept_key"]),
+            str(e.get("concept_display", e["concept_key"])),
+            e.get("difficulty"),
+            str(e["outcome"]),
+            str(e.get("attempt_type", "primary")),
+            1 if e.get("is_followup") else 0,
+            str(e.get("created_at") or now_iso),
+        ))
+    with _LOCK:
+        conn = get_connection(db_path)
+        try:
+            with conn:
+                conn.executemany(
+                    """
+                    INSERT INTO concept_evidence_events (
+                        id, candidate_id, session_id, attempt_id, question_id,
+                        primary_question_id, topic, concept_key, concept_display,
+                        difficulty, outcome, attempt_type, is_followup, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    rows,
+                )
+            return len(rows)
+        finally:
+            conn.close()
+
+
+def get_concept_evidence_events(
+    candidate_id: str,
+    topics: Optional[List[str]] = None,
+    db_path: Optional[Path | str] = None,
+) -> List[Dict[str, Any]]:
+    """Load a candidate's concept evidence events, oldest first, across every session.
+
+    Args:
+        candidate_id (str): Candidate ID.
+        topics (Optional[List[str]]): When given, restrict to these topics
+            only (topic-scoped evidence retrieval per Phase 2.2 -- a strong
+            showing in one topic must not read as evidence for another).
+        db_path (Optional[Path | str]): Database file path override.
+
+    Returns:
+        List[Dict[str, Any]]: Raw event rows, each a dict of the
+            `concept_evidence_events` columns.
+    """
+    conn = get_connection(db_path)
+    try:
+        if topics:
+            placeholders = ",".join("?" for _ in topics)
+            rows = conn.execute(
+                f"""
+                SELECT * FROM concept_evidence_events
+                WHERE candidate_id = ? AND topic IN ({placeholders})
+                ORDER BY created_at ASC, id ASC;
+                """,
+                (str(candidate_id), *[str(t) for t in topics]),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM concept_evidence_events
+                WHERE candidate_id = ?
+                ORDER BY created_at ASC, id ASC;
+                """,
+                (str(candidate_id),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
 
 
 def get_best_attempt(

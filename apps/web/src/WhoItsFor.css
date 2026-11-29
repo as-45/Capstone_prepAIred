@@ -13,12 +13,18 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  background: var(--accent-glow);
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 35% 30%, var(--accent-glow), var(--surface-2) 70%);
   color: var(--accent);
+  box-shadow: 0 0 0 1px var(--border), 0 0 20px var(--accent-glow);
   margin-bottom: 14px;
+  transition: transform .2s ease, box-shadow .2s ease;
+}
+.audience-card:hover .audience-icon {
+  transform: translateY(-2px) scale(1.05);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 28px var(--accent-glow);
 }
 
 .audience-card h3 {

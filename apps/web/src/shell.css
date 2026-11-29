@@ -60,10 +60,13 @@
 .shell-header {
   display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap;
   padding: 28px 36px 8px;
+  max-width: 1280px; width: 100%;
 }
 .shell-header h1 { font-size: 26px; letter-spacing: -0.02em; }
 .shell-header .sub { color: var(--text-2); margin-top: 4px; font-size: 14px; max-width: 62ch; }
-.shell-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.shell-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.page-header-deco { height: 56px; width: auto; object-fit: contain; filter: drop-shadow(0 0 18px var(--accent-glow)); }
+@media (max-width: 860px) { .page-header-deco { display: none; } }
 .shell-content { padding: 18px 36px 56px; max-width: 1280px; width: 100%; }
 
 /* Layout helpers */
@@ -200,8 +203,17 @@
 .empty { text-align: center; padding: 28px 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .empty h4 { font-size: 15px; }
 .empty p { color: var(--text-2); font-size: 13px; max-width: 46ch; }
-.empty-icon { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--surface-2); color: var(--text-2); }
-.empty-error .empty-icon { color: var(--danger); }
+.empty-icon {
+  width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center;
+  background: radial-gradient(circle at 35% 30%, var(--accent-glow), var(--surface-2) 70%);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px var(--border), 0 0 24px var(--accent-glow);
+}
+.empty-error .empty-icon {
+  background: radial-gradient(circle at 35% 30%, rgba(255,79,106,0.22), var(--surface-2) 70%);
+  color: var(--danger);
+  box-shadow: 0 0 0 1px var(--border), 0 0 24px rgba(255,79,106,0.22);
+}
 .sk { display: block; border-radius: 6px; background: linear-gradient(90deg, var(--surface-2) 25%, var(--bg-3) 50%, var(--surface-2) 75%); background-size: 200% 100%; animation: shimmer 1.4s infinite; }
 .notice { display: flex; gap: 10px; padding: 11px 14px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); line-height: 1.5; }
 .notice .icon { flex: none; margin-top: 2px; color: var(--accent); }

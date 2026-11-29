@@ -91,6 +91,24 @@ try:
 except ImportError:
     pass
 
+# Phase 1/2 (evidence tracking + topic-aware routing). Guarded the same way as
+# question_type_policy above: if unavailable for any reason, every call site
+# below checks the readiness flag and falls back to the pre-existing
+# behavior (no evidence recorded, no routing bonus applied) rather than
+# raising -- this is additive instrumentation, never a hard dependency of
+# the core interview flow.
+_EVIDENCE_READY = False
+concept_evidence = None
+topic_router = None
+try:
+    from agents.evidence import concept_evidence as _CE
+    from agents.question_selector import topic_router as _TR
+    concept_evidence = _CE
+    topic_router = _TR
+    _EVIDENCE_READY = True
+except ImportError:
+    pass
+
 # ── Action maps ──────────────────────────────────────────────────────────
 _ACTION_IDX_TO_NAME: Dict[int, str] = {
     0: "Easier", 1: "Same", 2: "Harder"
@@ -534,6 +552,7 @@ class InterviewOrchestrator:
         """
         async with self._lock:
             self._state["status"] = "in_progress"
+            self._init_topic_evidence()
             q = self._select_and_send_question()
             if q is None:
                 report = await self._finalize_session()
@@ -707,6 +726,11 @@ class InterviewOrchestrator:
             feedback["is_best"] = bool(is_best_flag)
             feedback["authoritative_best_answer"] = best_answer is not None
             feedback["best_answer"] = best_answer
+
+            # Phase 1/2: concept evidence + recovery targeting (verbal only, matching
+            # the existing weakness-map precedent of excluding code attempts from
+            # concept-level classification -- see concept_evidence.py docstring).
+            self._record_concept_evidence(current_q or {}, eval_result, attempt_payload, save_res, is_followup)
 
             attempt_rec = {
                 "question": current_q or {},
@@ -1637,6 +1661,197 @@ class InterviewOrchestrator:
         # here purely so `next_question_type` always holds a valid string.
         return decision.selected_type or decision.preferred_type
 
+    # ── Phase 1/2: evidence tracking + topic-aware routing ──────────────────
+    # Purely additive instrumentation around the existing PPO/guardrail/
+    # QuestionTypePolicy pipeline above -- see agents/evidence/concept_evidence.py
+    # and agents/question_selector/topic_router.py module docstrings for the
+    # exact design contract. Every method here is wrapped so a failure (e.g.
+    # DB unavailable, missing candidate_id in demo mode) degrades to "no
+    # evidence available" rather than ever raising into the turn loop.
+
+    def _init_topic_evidence(self) -> None:
+        """Session start (Phase 2.2): load this candidate's topic-scoped historical
+        evidence for the selected topics only -- a strong showing in one topic
+        must never read as evidence for another."""
+        self._state.setdefault("recovery_attempts_by_concept", {})
+        self._state.setdefault("asked_concepts_this_session", [])
+        self._state["recovery_target_concept"] = None
+        self._state["recovery_target_difficulty"] = None
+        session_topics = sorted({str(q.get("topic", "")) for q in self._question_queue if q.get("topic")})
+        self._state["session_topic_keys"] = session_topics
+        self._state["concept_evidence_events"] = []
+        self._state["topic_concept_evidence"] = {}
+        if not _EVIDENCE_READY or concept_evidence is None:
+            return
+        cid = str(self._state.get("candidate_id", ""))
+        if not cid or not session_topics:
+            return
+        try:
+            from services.storage.database import get_concept_evidence_events
+            events = get_concept_evidence_events(cid, topics=session_topics)
+            self._state["concept_evidence_events"] = events
+            self._state["topic_concept_evidence"] = concept_evidence.summarize_topic_evidence(events, topics=session_topics)
+        except Exception:
+            pass
+
+    def _record_concept_evidence(
+        self,
+        current_q: dict,
+        eval_result: dict,
+        attempt_payload: dict,
+        save_res: Optional[dict],
+        is_followup: bool,
+    ) -> None:
+        """After a verbal attempt is saved (Phase 1.2): expand its covered/missing
+        concepts into per-concept evidence events, persist them, refresh this
+        session's topic-scoped classification, and -- when this was a weak
+        PRIMARY answer -- decide a recovery target concept for the NEXT
+        question-selection pass (Phase 2.4). Never raises; a failure here
+        only means evidence isn't recorded for this turn, nothing else.
+        """
+        if not _EVIDENCE_READY or concept_evidence is None or topic_router is None:
+            return
+        cid = str(self._state.get("candidate_id", ""))
+        attempt_id = (save_res or {}).get("attempt_id")
+        if not cid or not attempt_id or not current_q:
+            return
+        try:
+            events = concept_evidence.extract_concept_events(
+                candidate_id=cid,
+                session_id=str(self._state.get("id", "")),
+                attempt_id=str(attempt_id),
+                question_id=str(attempt_payload.get("question_id", "")),
+                parent_question_id=attempt_payload.get("parent_question_id"),
+                topic=str(current_q.get("topic", "")),
+                difficulty=current_q.get("difficulty"),
+                attempt_type=attempt_payload.get("attempt_type", "primary"),
+                covered_concepts=attempt_payload.get("covered_concepts", []),
+                missing_concepts=attempt_payload.get("missing_concepts", []),
+                question=current_q,
+            )
+            if events:
+                try:
+                    from services.storage.database import save_concept_evidence_events
+                    save_concept_evidence_events(events)
+                except Exception:
+                    pass
+                self._state["concept_evidence_events"].extend(events)
+                asked = set(self._state.get("asked_concepts_this_session", []))
+                asked.update(e["concept_key"] for e in events)
+                self._state["asked_concepts_this_session"] = sorted(asked)
+
+            session_topics = self._state.get("session_topic_keys", [])
+            self._state["topic_concept_evidence"] = concept_evidence.summarize_topic_evidence(
+                self._state["concept_evidence_events"], topics=session_topics
+            )
+
+            # Recovery targeting (Phase 2.4): only a PRIMARY struggle starts a new
+            # recovery target -- a follow-up's own outcome already feeds the
+            # independent-evidence rules at the classification level above, and
+            # letting it ALSO re-target recovery risks a tight primary/follow-up
+            # feedback loop the stop-probing rule isn't designed to bound.
+            if is_followup:
+                return
+            missing = list(eval_result.get("missing_concepts", []))
+            incorrect = list(eval_result.get("incorrect_claims", []))
+            score = float(eval_result.get("final_score", attempt_payload.get("validated_score", 0.5)))
+            weakest_gap = eval_result.get("weakest_gap")
+            has_gap = bool(weakest_gap and "None" not in str(weakest_gap) and str(weakest_gap).strip() != "")
+            is_weak = bool(missing or incorrect or score < 0.80 or has_gap)
+
+            if not is_weak:
+                self._state["recovery_target_concept"] = None
+                self._state["recovery_target_difficulty"] = None
+                return
+
+            concept_text = (str(weakest_gap or "").strip()) or (missing[0] if missing else "")
+            if not concept_text:
+                self._state["recovery_target_concept"] = None
+                self._state["recovery_target_difficulty"] = None
+                return
+
+            concept_key = concept_evidence.normalize_concept_text(concept_text)
+            topic_key = str(current_q.get("topic", ""))
+            topic_ev = self._state.get("topic_concept_evidence", {}).get(topic_key, {})
+            concept_state = topic_ev.get(concept_key, {}).get("state")
+            attempts_by_concept = self._state.setdefault("recovery_attempts_by_concept", {})
+            attempts_so_far = int(attempts_by_concept.get(concept_key, 0))
+
+            remaining_slots = max(0, self._primary_budget() - int(self._state.get("main_questions_count", 0)))
+            all_topic_evidence = self._state.get("topic_concept_evidence", {})
+            remaining_topics_needing_coverage = sum(
+                1 for t in session_topics
+                if t != topic_key and any(
+                    v.get("state") in (concept_evidence.INSUFFICIENT, concept_evidence.TENTATIVE_GAP)
+                    for v in all_topic_evidence.get(t, {}).values()
+                )
+            )
+
+            if topic_router.should_attempt_recovery(
+                concept_state=concept_state,
+                recovery_attempts_so_far=attempts_so_far,
+                remaining_primary_slots=remaining_slots,
+                remaining_topics_needing_coverage=remaining_topics_needing_coverage,
+            ):
+                current_diff = int(self._state.get("current_difficulty", 3))
+                self._state["recovery_target_concept"] = concept_key
+                self._state["recovery_target_difficulty"] = max(1, current_diff - 1) if current_diff > 1 else current_diff
+                attempts_by_concept[concept_key] = attempts_so_far + 1
+            else:
+                self._state["recovery_target_concept"] = None
+                self._state["recovery_target_difficulty"] = None
+        except Exception:
+            pass
+
+    def _log_routing_decision(self, new_diff: int, fu_q: Optional[dict], new_q: List[dict]) -> None:
+        """Phase 3: log one structured routing-decision record for the next
+        primary question about to be served, via the existing SessionLogger
+        (`self._logger.log_turn`) -- never written into any candidate-facing
+        payload. Best-effort only: never raises into `_rebuild_remaining_questions`.
+        """
+        if not (_EVIDENCE_READY and topic_router is not None and self._logger):
+            return
+        served = fu_q if fu_q else (new_q[0] if new_q else None)
+        if not served:
+            return
+        try:
+            topic = str(served.get("topic", ""))
+            target_concept = self._state.get("recovery_target_concept")
+            topic_ev = self._state.get("topic_concept_evidence", {}).get(topic, {})
+            concept_state = topic_ev.get(target_concept, {}).get("state") if target_concept else None
+            independent_count = topic_ev.get(target_concept, {}).get("observations", 0) if target_concept else 0
+            session_topics = self._state.get("session_topic_keys", [])
+            uncovered_topics = sum(
+                1 for t in session_topics if any(
+                    v.get("state") in (concept_evidence.INSUFFICIENT, concept_evidence.TENTATIVE_GAP)
+                    for v in self._state.get("topic_concept_evidence", {}).get(t, {}).values()
+                )
+            )
+            record = topic_router.log_routing_decision(
+                candidate_id=str(self._state.get("candidate_id", "")),
+                session_id=str(self._state.get("id", "")),
+                primary_question_number=int(self._state.get("main_questions_count", 0)) + 1,
+                topic=topic,
+                target_concept=target_concept,
+                concept_state=concept_state,
+                independent_evidence_count=independent_count,
+                ppo_recommendation=self._state.get("proposed_difficulty_action"),
+                applied_difficulty_action=self._state.get("applied_difficulty_action"),
+                served_question_id=str(served.get("id", "")),
+                served_difficulty=served.get("difficulty"),
+                is_followup=bool(fu_q is not None and served is fu_q),
+                parent_question_id=served.get("parent_question_id"),
+                prerequisite_assessed=bool(target_concept and served.get("difficulty") is not None and new_diff is not None and served.get("difficulty") < new_diff),
+                routing_overridden_ppo=False,
+                override_reason=None,
+                coverage_result="served" if target_concept is None or served.get("difficulty") is not None else "no_suitable_question",
+                remaining_primary_slots=max(0, self._primary_budget() - int(self._state.get("main_questions_count", 0))),
+                topic_coverage_status=f"{len(session_topics) - uncovered_topics}/{len(session_topics)} topics fully covered" if session_topics else None,
+            )
+            self._logger.log_turn(record)
+        except Exception:
+            pass
+
     def _rebuild_remaining_questions(self, new_diff: int) -> None:
         """Replace unanswered questions with personalized ones at new_diff, avoiding seen questions."""
         remaining = len(self._question_queue) - self._current_q_index - 1
@@ -1692,6 +1907,10 @@ class InterviewOrchestrator:
             elif fu_q:
                 if self._current_q_index + 1 >= len(self._question_queue) or self._question_queue[self._current_q_index + 1].get("id") != fu_q.get("id"):
                     self._question_queue.insert(self._current_q_index + 1, fu_q)
+
+            # Phase 3: structured, explainable routing-decision log (never
+            # exposed to the candidate-facing response -- log only).
+            self._log_routing_decision(new_diff, fu_q, new_q)
         except TypeError:
             try:
                 needed = (remaining - 1) if fu_q else remaining

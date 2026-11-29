@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: rgba(10, 12, 20, 0.55);
+  background: rgba(8, 9, 8, 0.6);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10,36 +10,63 @@
 }
 
 .celebration-dialog {
+  position: relative;
+  overflow: hidden;
   background: var(--surface);
-  color: var(--text-1);
+  color: var(--text);
+  border: 1px solid var(--border);
   border-radius: 16px;
   padding: 32px 28px;
   max-width: 360px;
   width: 100%;
   text-align: center;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--inner-highlight), 0 20px 60px rgba(0, 0, 0, 0.45), 0 0 60px var(--accent-glow);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   animation: celebration-pop 0.35s ease-out;
 }
 
+.celebration-dialog::before {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  top: -40%;
+  left: 50%;
+  width: 260px;
+  height: 260px;
+  transform: translateX(-50%);
+  background: radial-gradient(circle, var(--accent-glow), transparent 65%);
+  pointer-events: none;
+}
+
 .celebration-emoji {
+  position: relative;
+  z-index: 1;
   font-size: 48px;
   line-height: 1;
   margin-bottom: 12px;
   animation: celebration-bounce 0.6s ease-out;
+  filter: drop-shadow(0 0 18px var(--accent-glow));
 }
 
 .celebration-dialog h2 {
+  position: relative;
+  z-index: 1;
   margin: 0 0 8px;
   font-size: 1.15rem;
 }
 
 .celebration-dialog p {
+  position: relative;
+  z-index: 1;
   margin: 0 0 20px;
-  color: var(--text-2, var(--text-1));
+  color: var(--text-2);
   font-size: 0.92rem;
 }
 
 .celebration-dismiss {
+  position: relative;
+  z-index: 1;
   min-width: 120px;
 }
 

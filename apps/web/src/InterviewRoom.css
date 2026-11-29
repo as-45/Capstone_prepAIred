@@ -40,7 +40,7 @@
   display: inline-flex;
   padding: 6px 12px;
   border-radius: 999px;
-  background: rgba(79, 126, 255, 0.18);
+  background: var(--accent-glow);
   color: var(--accent);
   font-family: "Syne", sans-serif;
   font-size: 12px;
@@ -123,7 +123,7 @@
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(circle at 18% 20%, rgba(79, 126, 255, 0.2), transparent 35%),
+    radial-gradient(circle at 18% 20%, var(--accent-glow), transparent 35%),
     radial-gradient(circle at 80% 15%, rgba(54, 217, 143, 0.14), transparent 40%),
     var(--bg);
 }
@@ -132,18 +132,12 @@
   animation: completionRise 0.55s cubic-bezier(.22,1,.36,1) both;
 }
 
-.completion-check {
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  margin: 0 auto 12px;
-  display: grid;
-  place-items: center;
-  color: #0a1b12;
-  font-size: 30px;
-  font-weight: 700;
-  background: radial-gradient(circle at 30% 25%, #88f1c1, #36d98f);
-  box-shadow: 0 0 0 10px rgba(54, 217, 143, 0.16);
+.completion-trophy {
+  display: block;
+  margin: 0 auto 14px;
+  max-width: 100%;
+  height: auto;
+  filter: drop-shadow(0 0 28px var(--accent-glow));
 }
 
 @keyframes evalBars {
@@ -455,6 +449,26 @@
 @media (prefers-reduced-motion: reduce) {
   .mic-visual-wrap.active .mic-glow-ring { animation: none; opacity: 0; }
   .mic-visual-wrap.active .mic-icon-badge { box-shadow: 0 0 0 3px var(--accent-glow); }
+}
+
+/* Ambient glowing waveform shown below the mic while the candidate is
+   recording an answer -- purely decorative, layered behind/under the real
+   audio-reactive WaveformBar above it (which still reflects actual level). */
+.speaking-waveform-glow {
+  display: block;
+  width: 100%;
+  max-width: 260px;
+  height: auto;
+  margin-top: 6px;
+  opacity: 0.9;
+  animation: speakingGlowFadeIn 0.3s ease-out both;
+}
+@keyframes speakingGlowFadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 0.9; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .speaking-waveform-glow { animation: none; opacity: 0.9; }
 }
 
 .voice-controls {

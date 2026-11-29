@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import "./InterviewerAvatar.css";
 import { questionProgressLabel } from "./questionProgress";
 import { formatDifficultyReason, ScoringStages } from "./ui";
+import avatarWaitingImg from "./assets/avatar-waiting.png";
 
 /**
  * InterviewerAvatar — unified top question card component for PrepAIred.
@@ -150,6 +151,10 @@ export default function InterviewerAvatar({
           )}
         </div>
 
+        {phase === "done" && !isThinking && !avatarSpeaking && (
+          <img src={avatarWaitingImg} alt="" aria-hidden="true" className="avatar-waiting-illustration" />
+        )}
+
         {orbs > 0 && (
           <div className="sound-orbs">
             {Array.from({ length: orbs }).map((_, i) => (
@@ -206,8 +211,8 @@ export default function InterviewerAvatar({
                   alignItems: "center",
                   justifyContent: "space-between",
                   padding: "8px 12px",
-                  background: "rgba(0, 229, 200, 0.08)",
-                  border: "1px solid rgba(0, 229, 200, 0.3)",
+                  background: "var(--accent-2-glow)",
+                  border: "1px solid var(--accent-2)",
                   borderRadius: showPriorBest ? "8px 8px 0 0" : "8px",
                   color: "var(--accent-2)",
                   fontSize: "12px",
@@ -234,12 +239,12 @@ export default function InterviewerAvatar({
                   className="prior-best-expanded-panel"
                   style={{
                     padding: "10px 14px",
-                    background: "rgba(0, 229, 200, 0.04)",
-                    border: "1px solid rgba(0, 229, 200, 0.3)",
+                    background: "var(--accent-2-glow)",
+                    border: "1px solid var(--accent-2)",
                     borderTop: "none",
                     borderRadius: "0 0 8px 8px",
                     fontSize: "12px",
-                    color: "var(--text-1)",
+                    color: "var(--text)",
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
@@ -291,7 +296,7 @@ export default function InterviewerAvatar({
               display: "flex", alignItems: "baseline", gap: 6,
             }}>
               <span aria-hidden="true" style={{ fontSize: 14 }}>{rlBadge.icon}</span>
-              <strong style={{ color: "var(--text-1)" }}>{rlBadge.label}</strong>
+              <strong style={{ color: "var(--text)" }}>{rlBadge.label}</strong>
               {rlBadge.detail && <span>: {rlBadge.detail}</span>}
             </div>
           ) : stageHint && (
@@ -380,7 +385,7 @@ export default function InterviewerAvatar({
                 <span style={{ fontSize: 11, color: "var(--accent-2)" }}>{hintCollapsed ? "Show ▾" : "Hide ▴"}</span>
               </button>
               {!hintCollapsed && (
-                <div id="hint-panel-body" style={{ padding: "0 12px 12px", fontSize: 13, color: "var(--text-1)", lineHeight: 1.5 }}>
+                <div id="hint-panel-body" style={{ padding: "0 12px 12px", fontSize: 13, color: "var(--text)", lineHeight: 1.5 }}>
                   {hint}
                 </div>
               )}

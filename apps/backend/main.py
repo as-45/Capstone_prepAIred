@@ -68,6 +68,13 @@ except ImportError:
     _INTERVIEW_ORCHESTRATOR_READY = False
 
 try:
+    from agents.question_selector import topic_router as _topic_router
+    _TOPIC_ROUTER_READY = True
+except ImportError:
+    _topic_router = None
+    _TOPIC_ROUTER_READY = False
+
+try:
     from agents.orchestrator.feedback_agent import FEEDBACK_AGENT
     FEEDBACK_AGENT_READY = True
 except ImportError:
@@ -773,6 +780,15 @@ def select_questions(
     weaknesses = set(candidate_state.get("weaknesses", [])) if candidate_state else set()
     strengths = set(candidate_state.get("strengths", [])) if candidate_state else set()
 
+    # Phase 2 (topic-aware routing / evidence-based recovery): read-only, optional
+    # keys the orchestrator may have populated on `candidate_state` (see
+    # InterviewOrchestrator._init_topic_evidence / _record_concept_evidence).
+    # Absent for every pre-Phase-2 caller/test -> concept_bonus below is always
+    # 0.0 and behavior is unchanged; this never adds a required parameter.
+    topic_concept_evidence = (candidate_state or {}).get("topic_concept_evidence") or {}
+    recovery_target_concept = (candidate_state or {}).get("recovery_target_concept")
+    asked_concepts_this_session = set((candidate_state or {}).get("asked_concepts_this_session") or [])
+
     type_buckets = {"verbal": [], "code": []}
     for q in unique_pool:
         qtype = "code" if q.get("type") == "code" else "verbal"
@@ -842,7 +858,19 @@ def select_questions(
             elif topic in strengths and target_diff >= 4:
                 adaptation_bonus -= 0.30  # prioritize advanced depth probe
 
-            score = diff_penalty + diversity_penalty + adaptation_bonus
+            concept_bonus = 0.0
+            if _TOPIC_ROUTER_READY and _topic_router is not None:
+                try:
+                    concept_bonus = _topic_router.concept_priority_bonus(
+                        q,
+                        topic_evidence=topic_concept_evidence.get(topic),
+                        recovery_target_concept=recovery_target_concept,
+                        asked_concepts_this_session=asked_concepts_this_session,
+                    )
+                except Exception:
+                    concept_bonus = 0.0
+
+            score = diff_penalty + diversity_penalty + adaptation_bonus + concept_bonus
             if best_score is None or score < best_score:
                 best_score = score
                 pick_idx = i

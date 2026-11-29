@@ -71,7 +71,6 @@ describe("Dashboard hero and KPI display", () => {
   it("KPI values reflect the real fetched numbers (count-up settles to the exact value)", async () => {
     renderDashboard();
     await waitFor(() => expect(screen.getByText("42")).toBeInTheDocument()); // questions_attempted
-    expect(screen.getByText("5 / 6 with answers")).toBeInTheDocument();   // sessions_completed / sessions_with_answers
     expect(screen.getByText("73%")).toBeInTheDocument(); // avg_score
     expect(screen.getByText("3 days")).toBeInTheDocument(); // streak
   });

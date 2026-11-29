@@ -3,6 +3,7 @@ import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import { api } from "./api";
 import { BAND_META, Badge, EmptyState, ErrorState, Icon, LineChart, Meter, Skeleton, formatDate, formatDateTime, movingAverage, pct, tzOffsetMinutes, useAsync } from "./ui";
+import strengthsBrainImg from "./assets/strengths-brain.png";
 
 function Delta({ value }) {
   if (value === null || value === undefined) return <span className="faint">—</span>;
@@ -89,7 +90,8 @@ export default function Analytics({ navigate }) {
   const empty = data && !data.has_history;
   return (
     <Shell page="analytics" navigate={navigate} title="Progress & analytics"
-      subtitle="Everything here is computed from your stored answers and evaluator scores">
+      subtitle="Everything here is computed from your stored answers and evaluator scores"
+      actions={<img src={strengthsBrainImg} alt="" className="page-header-deco" />}>
       {error && <div className="panel"><ErrorState error={error} onRetry={reload} what="your analytics" /></div>}
       {loading && <div className="panel" aria-busy="true"><Skeleton height={220} /></div>}
       {empty && (

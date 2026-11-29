@@ -8,7 +8,7 @@ export default function ScoreRing({ score = 0, size = 96, label = "", color = "v
 
   return (
     <div className="score-ring-wrap">
-      <svg width={size} height={size} style={{ transform: "rotate(-90deg)" }}>
+      <svg width={size} height={size} style={{ transform: "rotate(-90deg)", overflow: "visible" }}>
         <circle cx={size / 2} cy={size / 2} r={r} fill="none"
           stroke="var(--surface-2)" strokeWidth={7} />
         <circle cx={size / 2} cy={size / 2} r={r} fill="none"
@@ -16,7 +16,10 @@ export default function ScoreRing({ score = 0, size = 96, label = "", color = "v
           strokeDasharray={circ}
           strokeDashoffset={fill}
           strokeLinecap="round"
-          style={{ transition: "stroke-dashoffset 1s cubic-bezier(.4,0,.2,1)" }}
+          style={{
+            transition: "stroke-dashoffset 1s cubic-bezier(.4,0,.2,1)",
+            filter: `drop-shadow(0 0 6px ${color})`,
+          }}
         />
       </svg>
       <div style={{ marginTop: -size / 2 - 4, textAlign: "center" }}>

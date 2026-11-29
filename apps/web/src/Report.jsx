@@ -6,6 +6,7 @@ import BookmarkToggle from "./BookmarkToggle";
 import { api } from "./api";
 import { startPractice } from "./practice";
 import { LineChart } from "./ui";
+import strengthsBrainImg from "./assets/strengths-brain.png";
 import "./Report.css";
 
 // ── Grade / trend colours ─────────────────────────────────────────
@@ -360,7 +361,9 @@ function OverviewTab({ r }) {
         {/* Strengths */}
         <div className="card report-card">
           <div className="report-card-header">
-            <span className="report-card-icon" style={{ background: "rgba(54,217,143,0.14)" }}>💪</span>
+            <span className="report-card-icon" style={{ background: "rgba(245,158,11,0.14)" }}>
+              <img src={strengthsBrainImg} alt="" width={26} height={22} style={{ objectFit: "contain" }} />
+            </span>
             <h3>Strengths</h3>
           </div>
           {(r.strengths || []).length > 0

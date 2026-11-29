@@ -10,6 +10,8 @@ import { useInterviewWS } from "./useInterviewWS";
 import { useVoiceRecorder } from "./useVoiceRecorder";
 import { api } from "./api";
 import { isFollowupPayload, primaryIndexFromPayload, questionProgressLabel } from "./questionProgress";
+import interviewCompleteTrophyImg from "./assets/interview-complete-trophy.png";
+import speakingWaveformImg from "./assets/speaking-waveform.png";
 import InterviewerAvatar from "./InterviewerAvatar";
 import "./InterviewRoom.css";
 
@@ -358,8 +360,7 @@ export default function InterviewRoom({ navigate }) {
     return (
       <div className="interview-page page completion-screen">
         <div className="completion-card">
-          <div className="completion-check">✓</div>
-          <h2 style={{ fontFamily: "Syne", marginBottom: 8 }}>Interview Complete!</h2>
+          <img src={interviewCompleteTrophyImg} alt="Interview Completed!" width={237} height={141} className="completion-trophy" />
           <p className="completion-copy">Generating your report...</p>
         </div>
       </div>
@@ -453,28 +454,33 @@ export default function InterviewRoom({ navigate }) {
 
         {/* Left: avatar + question + feedback */}
         <div className="interview-left">
-          {/* Unified Question Card with Integrated AI Interviewer */}
-          <InterviewerAvatar
-            question={question}
-            questionIndex={questionIndex}
-            totalQuestions={totalQuestions}
-            difficulty={difficulty}
-            followUpQueued={followUpQueued}
-            isFollowup={isFollowup}
-            session={session}
-            baselineDone={baselineDone}
-            stageHint={stageHint}
-            lastDifficultyDecision={lastDifficultyDecision}
-            ttsActive={ttsActive}
-            isThinking={phase === "evaluating"}
-            processingStage={phase === "evaluating" ? processingStage : null}
-            onSkip={handleSkip}
-            connected={connected}
-            onHint={handleRequestHint}
-            hintLoading={hintLoading}
-            hintDisabled={!question || hintUsedFor === question?.id}
-            hint={hint}
-          />
+          {/* Unified Question Card with Integrated AI Interviewer -- hidden once
+              feedback has arrived for this turn, so only the Feedback & Analysis
+              card shows (avoids a truncated, half-collapsed remnant of this card
+              sitting above the feedback). */}
+          {!feedback && (
+            <InterviewerAvatar
+              question={question}
+              questionIndex={questionIndex}
+              totalQuestions={totalQuestions}
+              difficulty={difficulty}
+              followUpQueued={followUpQueued}
+              isFollowup={isFollowup}
+              session={session}
+              baselineDone={baselineDone}
+              stageHint={stageHint}
+              lastDifficultyDecision={lastDifficultyDecision}
+              ttsActive={ttsActive}
+              isThinking={phase === "evaluating"}
+              processingStage={phase === "evaluating" ? processingStage : null}
+              onSkip={handleSkip}
+              connected={connected}
+              onHint={handleRequestHint}
+              hintLoading={hintLoading}
+              hintDisabled={!question || hintUsedFor === question?.id}
+              hint={hint}
+            />
+          )}
 
           {/* Rich Feedback Card */}
           <div ref={feedbackRef}>
@@ -527,6 +533,9 @@ export default function InterviewRoom({ navigate }) {
                   <span className="mic-icon-badge"><Icon name="mic" size={20} /></span>
                 </div>
                 <WaveformBar level={audioLevel} isActive={isRecording} />
+                {isRecording && (
+                  <img src={speakingWaveformImg} alt="" aria-hidden="true" className="speaking-waveform-glow" />
+                )}
               </div>
 
               <div className="voice-controls">

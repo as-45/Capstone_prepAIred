@@ -8,6 +8,7 @@ import {
   formatDate, movingAverage, pct, tzOffsetMinutes, useAsync, useCountUp,
 } from "./ui";
 import StreakCalendar from "./StreakCalendar";
+import plannerCalendarImg from "./assets/planner-calendar.png";
 import "./Dashboard.css";
 
 const GOAL_KEY = (cid) => `prepaired.goal.${cid}`;
@@ -102,7 +103,7 @@ function PrepPlan({ plan, onChange, topics }) {
           <h3 id="plan-h">Preparation planner</h3>
           <p>Rule-based suggestion from your measured topic averages. It is not a prediction of interview results.</p>
         </div>
-        <Icon name="calendar" size={18} />
+        <img src={plannerCalendarImg} alt="" width={44} height={38} style={{ objectFit: "contain", flexShrink: 0 }} />
       </div>
       <div className="row wrap" style={{ marginBottom: 12 }}>
         <label className="small muted" htmlFor="plan-date">Interview date</label>
