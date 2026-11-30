@@ -26,6 +26,22 @@
   position: relative;
 }
 
+.avatar-waiting-illustration {
+  width: 140px;
+  height: 140px;
+  object-fit: contain;
+  margin: 4px -30px 0;
+  opacity: 0.92;
+  animation: avatarWaitingFadeIn 0.4s ease-out both;
+}
+@keyframes avatarWaitingFadeIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.92); }
+  to   { opacity: 0.92; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatar-waiting-illustration { animation: none; }
+}
+
 .avatar-rings {
   position: absolute;
   top: 50%;
@@ -98,7 +114,7 @@
   width: 60px;
   height: 60px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--accent), #7c5aff);
+  background: linear-gradient(135deg, var(--accent), #f5c77e);
   display: flex;
   flex-direction: column;
   align-items: center;

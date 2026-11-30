@@ -1,0 +1,70 @@
+/* Dashboard-specific visual treatment, built on the shared tokens/utilities
+   in App.css and shell.css -- no new colors, no new libraries. */
+
+.dash-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  padding: 30px 32px;
+  margin-bottom: 18px;
+  background: var(--hero-wash);
+  background-size: 200% 200%;
+  border: 1px solid var(--border);
+  box-shadow: var(--inner-highlight);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  animation: dashHeroShift 14s ease-in-out infinite;
+}
+
+@keyframes dashHeroShift {
+  0%   { background-position: 0% 50%; }
+  50%  { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.dash-hero-inner { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.dash-hero h1 { font-family: "Syne", sans-serif; font-size: 26px; margin: 0 0 6px; letter-spacing: -0.02em; }
+.dash-hero p { color: var(--text-2); margin: 0; font-size: 14px; max-width: 46ch; }
+.dash-hero-badge {
+  position: absolute; top: 20px; right: 28px; font-size: 42px; opacity: 0.18;
+  animation: dashBadgeFloat 5s ease-in-out infinite;
+}
+@keyframes dashBadgeFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-hero { animation: none; background-position: 0% 50%; }
+  .dash-hero-badge { animation: none; }
+}
+
+@media (max-width: 640px) {
+  .dash-hero { padding: 22px 20px; }
+  .dash-hero h1 { font-size: 21px; }
+  .dash-hero-badge { display: none; }
+}
+
+/* "Recommended next" -- the single highest-priority action, first thing under the hero. */
+.panel.recommended-next {
+  display: flex; align-items: center; gap: 16px; padding: 18px 22px;
+  background: var(--hero-wash);
+  border-left: 3px solid var(--accent); flex-wrap: wrap;
+}
+.recommended-next .rec-icon {
+  display: flex; align-items: center; justify-content: center; width: 42px; height: 42px;
+  border-radius: 12px; background: var(--accent-glow); color: var(--accent); flex-shrink: 0;
+}
+.recommended-next .rec-body { flex: 1; min-width: 200px; }
+.recommended-next .rec-body h3 { margin: 2px 0 4px; font-size: 16px; }
+.recommended-next .rec-body p { margin: 0; color: var(--text-2); font-size: 13px; }
+
+/* Streak calendar (GitHub-style squares), replacing the single weekly-goal bar. */
+.streak-cal { display: flex; flex-direction: column; gap: 10px; }
+.streak-cal-grid { display: flex; gap: 3px; overflow-x: auto; padding-bottom: 2px; }
+.streak-cal-col { display: flex; flex-direction: column; gap: 3px; }
+.streak-cal-cell { width: 11px; height: 11px; border-radius: 3px; background: var(--surface-2); display: inline-block; flex-shrink: 0; }
+.streak-cal-cell.sc-empty { background: transparent; }
+.streak-cal-cell.sc-l0 { background: var(--surface-2); }
+.streak-cal-cell.sc-l1 { background: color-mix(in srgb, var(--accent) 28%, var(--surface-2)); }
+.streak-cal-cell.sc-l2 { background: color-mix(in srgb, var(--accent) 52%, var(--surface-2)); }
+.streak-cal-cell.sc-l3 { background: color-mix(in srgb, var(--accent) 76%, var(--surface-2)); }
+.streak-cal-cell.sc-l4 { background: var(--accent); }
+.streak-cal-legend { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-3); }

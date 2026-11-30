@@ -1,9 +1,12 @@
-import { useState, useEffect, useContext } from "react";
+import { useState, useEffect, useContext, useRef } from "react";
 import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import ScoreRing from "./ScoreRing";
 import BookmarkToggle from "./BookmarkToggle";
 import { api } from "./api";
+import { startPractice } from "./practice";
+import { LineChart } from "./ui";
+import strengthsBrainImg from "./assets/strengths-brain.png";
 import "./Report.css";
 
 // ── Grade / trend colours ─────────────────────────────────────────
@@ -13,6 +16,46 @@ const TREND_META  = {
   declining:  { icon: "↓", color: "var(--danger)",  label: "Declining" },
   stable:     { icon: "→", color: "var(--warn)",    label: "Stable"    },
 };
+
+// Highlights covered/missing concept phrases inline in a transcript -- green
+// for a concept the evaluator reported as covered, red for one it reported
+// missing. Only ever highlights a concept phrase that literally appears in
+// the text (case/whitespace/hyphen-insensitive); never invents a match.
+function highlightConcepts(text, covered = [], missing = []) {
+  if (!text) return text;
+  const terms = [
+    ...(covered || []).filter(Boolean).map((c) => ({ term: String(c), tone: "good" })),
+    ...(missing || []).filter(Boolean).map((m) => ({ term: String(m), tone: "bad" })),
+  ].sort((a, b) => b.term.length - a.term.length); // longest first: a short term can't eat part of a longer one
+  if (!terms.length) return text;
+
+  const claimed = [];
+  for (const { term, tone } of terms) {
+    const trimmed = term.trim();
+    if (trimmed.length < 3) continue; // too short to highlight meaningfully
+    const pattern = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[\s-]+/g, "[\\s-]+");
+    let re;
+    try { re = new RegExp(pattern, "ig"); } catch { continue; }
+    let m;
+    while ((m = re.exec(text))) {
+      const start = m.index, end = start + m[0].length;
+      if (!claimed.some((x) => start < x.end && end > x.start)) claimed.push({ start, end, tone });
+      if (m[0].length === 0) re.lastIndex++;
+    }
+  }
+  if (!claimed.length) return text;
+  claimed.sort((a, b) => a.start - b.start);
+
+  const nodes = [];
+  let cursor = 0;
+  claimed.forEach((m, i) => {
+    if (m.start > cursor) nodes.push(text.slice(cursor, m.start));
+    nodes.push(<mark key={i} className={`concept-hl concept-hl-${m.tone}`}>{text.slice(m.start, m.end)}</mark>);
+    cursor = m.end;
+  });
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
+}
 
 // ── Mini score bar (reused everywhere) ───────────────────────────
 function MiniBar({ label, value, color }) {
@@ -30,12 +73,38 @@ function MiniBar({ label, value, color }) {
 
 // ── Main Report page ──────────────────────────────────────────────
 export default function Report({ navigate }) {
-  const { session, candidate } = useContext(SessionContext);
+  const { session, candidate, setSession } = useContext(SessionContext);
   const [report, setReport]   = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(null);
   const [activeTab, setActiveTab] = useState("overview");
   const [bookmarkedIds, setBookmarkedIds] = useState(() => new Set());
+  // Set when a Timeline chart point/row is clicked, so the Questions tab can
+  // auto-expand and scroll to that exact question; cleared once handled.
+  const [focusQIndex, setFocusQIndex] = useState(null);
+  const jumpToQuestion = (i) => { setActiveTab("questions"); setFocusQIndex(i); };
+
+  const [retryBusyId, setRetryBusyId] = useState(null);
+  const [retryError, setRetryError] = useState({ questionId: null, message: "" });
+  const handleRetryQuestion = async (questionId) => {
+    setRetryBusyId(questionId); setRetryError({ questionId: null, message: "" });
+    try {
+      // A focused practice session pinned to start with this question (same
+      // mechanism as the Dashboard's "Practice weak areas" -- the API clamps
+      // to a minimum of 3 questions, so this is "start with" not "only").
+      const created = await startPractice({ candidate, focusQuestionIds: [questionId], numQuestions: 3, durationMinutes: 10 });
+      setSession(created);
+      navigate("interview");
+    } catch (e) {
+      setRetryError({ questionId, message: e.message || "Could not start a retry session." });
+    } finally {
+      setRetryBusyId(null);
+    }
+  };
+  const handleCompareQuestion = (questionId) => {
+    try { localStorage.setItem("prepaired.compareQ", String(questionId)); } catch { /* ignore */ }
+    navigate("analytics");
+  };
 
   useEffect(() => {
     if (!candidate?.id) return;
@@ -134,23 +203,45 @@ export default function Report({ navigate }) {
               {verdict.icon} {verdict.label}
             </div>
 
-            {r.trend_summary && (
-              <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 7 }}>
-                <span style={{ fontSize: 12, color: "var(--text-3)" }}>Overall trend:</span>
+            <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              {r.trend_summary && (
                 <span style={{
                   fontSize: 12, fontWeight: 700, fontFamily: "Syne",
                   color: TREND_META[r.trend_summary]?.color ?? "var(--text-2)",
                 }}>
                   {TREND_META[r.trend_summary]?.icon} {TREND_META[r.trend_summary]?.label ?? r.trend_summary}
                 </span>
-              </div>
-            )}
+              )}
+              {/* Real delta vs this candidate's most recent other scored session --
+                  never shown (never a fabricated "+0%") when there isn't one yet. */}
+              {typeof r.score_delta_vs_previous === "number" && (
+                <span
+                  className={`badge ${r.score_delta_vs_previous > 0.005 ? "badge-success" : r.score_delta_vs_previous < -0.005 ? "badge-danger" : "badge-neutral"}`}
+                  title="Compared with your most recent other scored session"
+                >
+                  {r.score_delta_vs_previous > 0.005 ? "▲" : r.score_delta_vs_previous < -0.005 ? "▼" : "→"}{" "}
+                  {r.score_delta_vs_previous > 0 ? "+" : ""}{Math.round(r.score_delta_vs_previous * 100)}% vs last session
+                </span>
+              )}
+            </div>
 
             <div className="report-meta">
               {r.session_date && <span>📅 {new Date(r.session_date).toLocaleDateString("en-IN", { dateStyle: "medium" })}</span>}
               {r.duration_minutes && <span>⏱ {r.duration_minutes} min</span>}
               {r.total_questions  && <span>❓ {r.total_questions} questions</span>}
             </div>
+
+            {/* Three things to revise first -- the session's own top missing
+                concepts, same data as the "Gaps to Address" card below, just
+                surfaced immediately in the hero. */}
+            {(r.missing_concepts || []).length > 0 && (
+              <div className="revise-first-hero">
+                <span className="revise-first-label">Revise first</span>
+                <ol>
+                  {r.missing_concepts.slice(0, 3).map((c, i) => <li key={i}>{c}</li>)}
+                </ol>
+              </div>
+            )}
           </div>
 
           <div className="hero-rings">
@@ -174,9 +265,12 @@ export default function Report({ navigate }) {
 
         {activeTab === "overview"   && <OverviewTab   r={r} />}
         {activeTab === "questions"  && (
-          <QuestionsTab r={r} candidateId={candidate?.id} bookmarkedIds={bookmarkedIds} onToggleBookmark={toggleBookmark} />
+          <QuestionsTab r={r} candidateId={candidate?.id} bookmarkedIds={bookmarkedIds} onToggleBookmark={toggleBookmark}
+            focusIndex={focusQIndex} onFocusHandled={() => setFocusQIndex(null)}
+            onRetry={handleRetryQuestion} retryBusyId={retryBusyId} retryError={retryError}
+            onCompare={handleCompareQuestion} />
         )}
-        {activeTab === "timeline"   && <TimelineTab   r={r} />}
+        {activeTab === "timeline"   && <TimelineTab   r={r} onJumpToQuestion={jumpToQuestion} />}
         {activeTab === "concepts"   && <ConceptsTab   r={r} />}
         {activeTab === "behaviour"  && <BehaviourTab  r={r} />}
 
@@ -205,17 +299,71 @@ export default function Report({ navigate }) {
 }
 
 // ── Overview tab ──────────────────────────────────────────────────
+const MILESTONE_LABELS = {
+  reached_medium: { icon: "🎯", label: "Reached Medium difficulty" },
+  completed_easy: { icon: "🎉", label: "Promoted: Easy → Medium" },
+  reached_hard: { icon: "🔥", label: "Reached Hard difficulty" },
+  completed_medium: { icon: "🏆", label: "Promoted: Medium → Hard" },
+};
+
 function OverviewTab({ r }) {
   const topicScores = r.topic_scores || {};
+  // Derived, read-only labels (see InterviewOrchestrator._compute_milestones) --
+  // purely descriptive of this session, same spirit as the existing verdict/trend labels.
+  const achievedMilestones = Object.entries(r.milestones || {})
+    .filter(([, v]) => v === true)
+    .map(([k]) => k);
 
   return (
     <div className="tab-content fade-up">
       <div className="overview-grid">
 
+        {/* Milestones achieved */}
+        {achievedMilestones.length > 0 && (
+          <div className="card report-card" style={{ gridColumn: "span 2" }}>
+            <div className="report-card-header">
+              <span className="report-card-icon" style={{ background: "var(--accent-glow)" }}>🏅</span>
+              <h3>Milestones Reached</h3>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {achievedMilestones.map((key) => {
+                const m = MILESTONE_LABELS[key] || { icon: "✅", label: key };
+                return (
+                  <span key={key} className="badge badge-neutral" style={{ fontSize: 12 }}>
+                    {m.icon} {m.label}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Credits earned -- actual and max-possible shown as two separate
+            numbers; never combined into a "difference"/bonus value. */}
+        {typeof r.credits_earned === "number" && typeof r.max_possible_first_attempt_credits === "number" && (
+          <div className="card report-card">
+            <div className="report-card-header">
+              <span className="report-card-icon" style={{ background: "var(--accent-glow)" }}>🪙</span>
+              <h3>Credits Earned</h3>
+            </div>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+              <span style={{ fontFamily: "Syne", fontWeight: 800, fontSize: 28 }}>{r.credits_earned}</span>
+              <span style={{ color: "var(--text-3)", fontSize: 13 }}>
+                / {r.max_possible_first_attempt_credits} max possible (first attempt)
+              </span>
+            </div>
+            <p className="empty-msg" style={{ marginTop: 6 }}>
+              5 pts correct first try · 3 pts via 1st follow-up · 1.5 pts via 2nd follow-up
+            </p>
+          </div>
+        )}
+
         {/* Strengths */}
         <div className="card report-card">
           <div className="report-card-header">
-            <span className="report-card-icon" style={{ background: "rgba(54,217,143,0.14)" }}>💪</span>
+            <span className="report-card-icon" style={{ background: "rgba(245,158,11,0.14)" }}>
+              <img src={strengthsBrainImg} alt="" width={26} height={22} style={{ objectFit: "contain" }} />
+            </span>
             <h3>Strengths</h3>
           </div>
           {(r.strengths || []).length > 0
@@ -283,9 +431,19 @@ function OverviewTab({ r }) {
 }
 
 // ── Questions tab — full rich feedback per question ───────────────
-function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark }) {
+function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark, focusIndex = null, onFocusHandled, onRetry, retryBusyId, retryError, onCompare }) {
   const [expanded, setExpanded] = useState(null);
   const questions = r.question_results || [];
+  const rowRefs = useRef([]);
+
+  // Jumped here from a Timeline chart point/row click: expand and scroll to it.
+  useEffect(() => {
+    if (focusIndex === null || focusIndex === undefined) return;
+    setExpanded(focusIndex);
+    rowRefs.current[focusIndex]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    onFocusHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusIndex]);
 
   return (
     <div className="tab-content fade-up">
@@ -297,7 +455,7 @@ function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark }) {
           const gradeColor = GRADE_COLOR[q.grade] ?? "var(--text-2)";
           const trendM = TREND_META[q.trend] ?? TREND_META.stable;
           return (
-            <div key={i} className={`card q-row ${expanded === i ? "expanded" : ""}`}>
+            <div key={i} ref={(el) => (rowRefs.current[i] = el)} className={`card q-row ${expanded === i ? "expanded" : ""}`}>
               <div className="q-row-header" onClick={() => setExpanded(expanded === i ? null : i)}>
                 <div className="q-row-left">
                   <span className="q-num">Q{i + 1}</span>
@@ -310,6 +468,21 @@ function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark }) {
                         background: q.difficulty <= 2 ? "rgba(54,217,143,0.14)" : q.difficulty === 3 ? "rgba(255,184,79,0.14)" : "rgba(255,79,106,0.14)",
                         color: q.difficulty <= 2 ? "var(--success)" : q.difficulty === 3 ? "var(--warn)" : "var(--danger)"
                       }}>Lv {q.difficulty}</span>
+                      {typeof q.stars === "number" && (
+                        <span className="q-stars" title={`${q.stars} of 3 stars`} aria-label={`${q.stars} of 3 stars`}>
+                          {"★".repeat(q.stars)}{"☆".repeat(3 - q.stars)}
+                        </span>
+                      )}
+                      {typeof q.credits === "number" && (
+                        <span className="badge badge-neutral" title="Credits earned for this question">
+                          🪙 {q.credits} pt{q.credits === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      {q.hint_used && (
+                        <span className="badge badge-neutral" title="A hint was used for this question">
+                          💡 Hint used
+                        </span>
+                      )}
                       {q.trend && (
                         <span style={{ fontSize: 11, color: trendM.color, fontFamily: "Syne", fontWeight: 700 }}>
                           {trendM.icon} {trendM.label}
@@ -337,13 +510,31 @@ function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark }) {
                   <div className="divider" />
 
 
-                  {/* Transcript */}
+                  {/* Your answer vs. the rubric's reference answer, side by side --
+                      concepts the evaluator reported are highlighted inline:
+                      green = covered, red = missed. */}
                   {q.transcript && (
                     <div className="q-detail-section">
-                      <div className="q-detail-label">Your Answer</div>
-                      <p style={{ fontStyle: "italic", color: "var(--text-2)", fontSize: 13, lineHeight: 1.6 }}>
-                        &quot;{q.transcript}&quot;
-                      </p>
+                      <div className="qa-compare">
+                        <div>
+                          <div className="q-detail-label">Your Answer</div>
+                          <p className="qa-compare-text">
+                            &quot;{highlightConcepts(q.transcript, q.covered_concepts, q.missing_concepts)}&quot;
+                          </p>
+                        </div>
+                        {q.reference_answer && (
+                          <div>
+                            <div className="q-detail-label">Reference Answer</div>
+                            <p className="qa-compare-text qa-compare-reference">{q.reference_answer}</p>
+                          </div>
+                        )}
+                      </div>
+                      {(q.covered_concepts?.length > 0 || q.missing_concepts?.length > 0) && (
+                        <div className="qa-compare-key">
+                          {q.covered_concepts?.length > 0 && <span><mark className="concept-hl concept-hl-good">green</mark> = covered</span>}
+                          {q.missing_concepts?.length > 0 && <span><mark className="concept-hl concept-hl-bad">red</mark> = missed</span>}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -474,6 +665,27 @@ function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark }) {
                       {TREND_META[q.trend]?.icon} {q.trend_note}
                     </div>
                   )}
+
+                  {/* Retry / compare -- every question, not just the ones already
+                      flagged as "comparable" (compare gracefully explains when
+                      there's only one attempt so far). */}
+                  {q.question_id && (onRetry || onCompare) && (
+                    <div style={{ display: "flex", gap: 10, marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+                      {onRetry && (
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); onRetry(q.question_id); }} disabled={retryBusyId === q.question_id}>
+                          {retryBusyId === q.question_id ? <span className="spinner" style={{ width: 12, height: 12 }} /> : "↻"} Retry this question
+                        </button>
+                      )}
+                      {onCompare && (
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); onCompare(q.question_id); }}>
+                          ⇄ Compare with best answer
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {retryError.questionId === q.question_id && retryError.message && (
+                    <div className="toast" role="alert" style={{ marginTop: 10 }}>{retryError.message}</div>
+                  )}
                 </div>
               )}
             </div>
@@ -485,7 +697,7 @@ function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark }) {
 }
 
 // ── Timeline tab — score + difficulty progression ─────────────────
-function TimelineTab({ r }) {
+function TimelineTab({ r, onJumpToQuestion }) {
   const scores    = r.score_history     || r.question_results?.map(q => q.score) || [];
   const diffs     = r.difficulty_history || [];
   const questions = r.question_results  || [];
@@ -500,33 +712,48 @@ function TimelineTab({ r }) {
     );
   }
 
+  const scorePoints = scores.map((v, i) => ({
+    label: `Q${i + 1}`, value: v,
+    detail: questions[i]?.topic ? questions[i].topic.replace(/_/g, " ") : undefined,
+  }));
+  // Difficulty per-question (q_results.difficulty, real per-turn value), not
+  // difficulty_history (a sparse change-log of a different length) -- this is
+  // the only series that lines up 1:1 with scorePoints above.
+  const perQDifficulty = questions.map((q) => q.difficulty);
+  const hasDifficultyOverlay = perQDifficulty.length === scores.length && perQDifficulty.some((d) => d != null);
+  const difficultyPoints = hasDifficultyOverlay
+    ? perQDifficulty.map((d, i) => ({ label: `Q${i + 1}`, value: d != null ? d / 5 : null, detail: d != null ? `difficulty ${d}` : undefined }))
+    : undefined;
+
   return (
     <div className="tab-content fade-up">
 
-      {/* Score progression chart */}
+      {/* Score progression with a difficulty overlay -- shows how the RL
+          controller adapted alongside how the candidate actually scored. */}
       <div className="card report-card" style={{ padding: 24 }}>
         <div className="report-card-header">
           <span className="report-card-icon" style={{ background: "var(--accent-glow)" }}>📈</span>
-          <h3>Score Progression</h3>
+          <h3>Score & Difficulty Timeline</h3>
         </div>
-        <ScoreLineChart scores={scores} />
-      </div>
-
-      {/* Difficulty journey */}
-      {diffs.length > 1 && (
-        <div className="card report-card" style={{ padding: 24 }}>
-          <div className="report-card-header">
-            <span className="report-card-icon" style={{ background: "rgba(255,184,79,0.14)" }}>🎯</span>
-            <h3>Difficulty Journey</h3>
-          </div>
-          <DifficultyChart history={diffs} />
+        <LineChart
+          ariaLabel="Score per question, with a difficulty overlay"
+          points={scorePoints}
+          secondary={difficultyPoints}
+          onPointClick={onJumpToQuestion ? (i) => onJumpToQuestion(i) : undefined}
+        />
+        <div className="legend" style={{ marginTop: 8 }}>
+          <span><i />Dashed grey: evaluator “Average”/“Good” boundaries</span>
+          {hasDifficultyOverlay && <span><i className="legend-dot-accent2" />Dashed teal: difficulty level (1–5, scaled)</span>}
+          {onJumpToQuestion && <span className="small faint">Click a point to jump to that question</span>}
+        </div>
+        {diffs.length > 1 && (
           <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 8 }}>
             {diffs[0] === 2 && diffs.length > 2
               ? "Started at easy (baseline) → RL adapted difficulty based on your performance."
               : "Difficulty adjusted throughout the session."}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Per-question score table */}
       <div className="card report-card" style={{ padding: 0, overflow: "hidden" }}>
@@ -551,7 +778,7 @@ function TimelineTab({ r }) {
             {questions.map((q, i) => {
               const trendM = TREND_META[q.trend] ?? TREND_META.stable;
               return (
-                <tr key={i}>
+                <tr key={i} onClick={() => onJumpToQuestion?.(i)} style={onJumpToQuestion ? { cursor: "pointer" } : undefined}>
                   <td className="tl-num">Q{i + 1}</td>
                   <td>{q.topic?.replace(/_/g, " ") || "—"}</td>
                   <td><span className="badge badge-neutral" style={{ fontSize: 10 }}>{q.type || "verbal"}</span></td>
@@ -563,6 +790,7 @@ function TimelineTab({ r }) {
                     }}>Lv {q.difficulty ?? "—"}</span>
                   </td>
                   <td>
+                    {q.hint_used && <span title="A hint was used for this question" aria-label="Hint used" style={{ marginRight: 4 }}>💡</span>}
                     <span className="badge badge-neutral" style={{ fontSize: 11 }}>Evaluated</span>
                   </td>
                   <td style={{ color: trendM.color, fontWeight: 700, fontFamily: "Syne", fontSize: 12 }}>
@@ -702,92 +930,6 @@ function BehaviourTab({ r }) {
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-// ── Chart helpers ─────────────────────────────────────────────────
-function ScoreLineChart({ scores }) {
-  if (scores.length < 2) return null;
-  const n = scores.length;
-  const W = 100;
-  const H = 50;
-  const padX = 4;
-  const padY = 4;
-  const xStep = (W - padX * 2) / (n - 1);
-
-  const pts = scores.map((v, i) => {
-    const x = padX + i * xStep;
-    const y = padY + (1 - v) * (H - padY * 2);
-    return `${x},${y}`;
-  });
-
-  const avg = scores.reduce((a, b) => a + b, 0) / n;
-  const avgY = padY + (1 - avg) * (H - padY * 2);
-
-  return (
-    <div style={{ position: "relative" }}>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none"
-        style={{ width: "100%", height: 120, display: "block" }}>
-        {/* Grid lines */}
-        {[0.25, 0.5, 0.75].map(v => {
-          const y = padY + (1 - v) * (H - padY * 2);
-          return (
-            <line key={v} x1={padX} y1={y} x2={W - padX} y2={y}
-              stroke="var(--border)" strokeWidth="0.5" vectorEffect="non-scaling-stroke" />
-          );
-        })}
-        {/* Average line */}
-        <line x1={padX} y1={avgY} x2={W - padX} y2={avgY}
-          stroke="var(--warn)" strokeWidth="0.8" strokeDasharray="2,2"
-          vectorEffect="non-scaling-stroke" opacity="0.6" />
-        {/* Score line */}
-        <polyline points={pts.join(" ")} fill="none"
-          stroke="var(--accent)" strokeWidth="1.8"
-          strokeLinejoin="round" strokeLinecap="round"
-          vectorEffect="non-scaling-stroke" />
-        {/* Dots */}
-        {scores.map((v, i) => {
-          const x = padX + i * xStep;
-          const y = padY + (1 - v) * (H - padY * 2);
-          const color = v >= 0.7 ? "var(--success)" : v >= 0.4 ? "var(--warn)" : "var(--danger)";
-          return <circle key={i} cx={x} cy={y} r="2.5" fill={color} vectorEffect="non-scaling-stroke" />;
-        })}
-      </svg>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-3)", marginTop: 4 }}>
-        {scores.map((v, i) => (
-          <span key={i} style={{ fontFamily: "JetBrains Mono", color: v >= 0.7 ? "var(--success)" : v >= 0.4 ? "var(--warn)" : "var(--danger)" }}>
-            {Math.round(v * 100)}%
-          </span>
-        ))}
-      </div>
-      <div style={{ fontSize: 11, color: "var(--warn)", marginTop: 6, textAlign: "right" }}>
-        ---- avg {Math.round(avg * 100)}%
-      </div>
-    </div>
-  );
-}
-
-function DifficultyChart({ history }) {
-  const max = 5;
-  const w   = 100 / (history.length - 1 || 1);
-  const points = history.map((v, i) => `${i * w},${100 - (v / max) * 100}`).join(" ");
-  const colors = ["var(--success)", "#7bcf6b", "var(--warn)", "#ff8c4f", "var(--danger)"];
-
-  return (
-    <div>
-      <svg viewBox="0 0 100 40" preserveAspectRatio="none" style={{ width: "100%", height: 64 }}>
-        <polyline points={points} fill="none" stroke="var(--accent)"
-          strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round"
-          vectorEffect="non-scaling-stroke" />
-        {history.map((v, i) => (
-          <circle key={i} cx={i * w} cy={100 - (v / max) * 100} r="2.5"
-            fill={colors[v - 1] || "var(--accent)"} vectorEffect="non-scaling-stroke" />
-        ))}
-      </svg>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-3)" }}>
-        <span>Q1</span><span>Q{history.length}</span>
-      </div>
     </div>
   );
 }

@@ -9,11 +9,13 @@ import Report from "./Report";
 import AdminDashboard from "./AdminDashboard";
 import Demo from "./Demo";
 import Bookmarks from "./Bookmarks";
+import WhoItsFor from "./WhoItsFor";
+import FAQ from "./FAQ";
 import { ThemeContext, SessionContext } from "./contexts";
 import "./App.css";
 
 const CANDIDATE_KEY = "prepaired.candidate";
-const PAGES = ["login", "demo", "dashboard", "weakness", "analytics", "topics", "interview", "report", "admin", "bookmarks"];
+const PAGES = ["login", "demo", "dashboard", "weakness", "analytics", "topics", "interview", "report", "admin", "bookmarks", "who-its-for", "faq"];
 
 function loadTheme() {
   try {
@@ -85,6 +87,8 @@ export default function App() {
           {current === "dashboard" && <Dashboard navigate={navigate} />}
           {current === "weakness" && <WeaknessMap navigate={navigate} />}
           {current === "bookmarks" && <Bookmarks navigate={navigate} />}
+          {current === "who-its-for" && <WhoItsFor navigate={navigate} />}
+          {current === "faq" && <FAQ navigate={navigate} />}
           {current === "analytics" && <Analytics navigate={navigate} />}
           {current === "topics" && <TopicSelector navigate={navigate} />}
           {current === "interview" && <InterviewRoom navigate={navigate} />}

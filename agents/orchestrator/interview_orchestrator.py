@@ -25,6 +25,14 @@ from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 QWEN_URL = os.getenv("QWEN_URL", "http://localhost:8001")
+# Comprehensive feedback runs as a non-blocking background task (never awaited
+# by the interview turn itself), so there is no UX cost to a long timeout here
+# -- and a long one is necessary: measured CPU (llama.cpp, 8 threads) latency
+# for a real ~1024-token generation on this project's 1.5B GGUF model is
+# ~60s, well above a typical short HTTP timeout. A too-short timeout here
+# silently discards the real LLM answer and falls back to the deterministic
+# template before generation ever finishes.
+COMPREHENSIVE_FEEDBACK_TIMEOUT_SEC = float(os.getenv("QWEN_COMPREHENSIVE_FEEDBACK_TIMEOUT_SEC", "150.0"))
 
 # ── Guarded sub-agent imports ────────────────────────────────────────────
 
@@ -74,12 +82,236 @@ try:
 except ImportError:
     pass
 
+_QTYPE_POLICY_READY = False
+question_type_policy = None
+try:
+    from agents.question_selector import question_type_policy as _QTP
+    question_type_policy = _QTP
+    _QTYPE_POLICY_READY = True
+except ImportError:
+    pass
+
+# Phase 1/2 (evidence tracking + topic-aware routing). Guarded the same way as
+# question_type_policy above: if unavailable for any reason, every call site
+# below checks the readiness flag and falls back to the pre-existing
+# behavior (no evidence recorded, no routing bonus applied) rather than
+# raising -- this is additive instrumentation, never a hard dependency of
+# the core interview flow.
+_EVIDENCE_READY = False
+concept_evidence = None
+topic_router = None
+try:
+    from agents.evidence import concept_evidence as _CE
+    from agents.question_selector import topic_router as _TR
+    concept_evidence = _CE
+    topic_router = _TR
+    _EVIDENCE_READY = True
+except ImportError:
+    pass
+
 # ── Action maps ──────────────────────────────────────────────────────────
 _ACTION_IDX_TO_NAME: Dict[int, str] = {
     0: "Easier", 1: "Same", 2: "Harder"
 }
 _ACTION_NAME_TO_IDX: Dict[str, int] = {v: k for k, v in _ACTION_IDX_TO_NAME.items()}
 
+
+
+# Phase 5 — derived milestone labels. These thresholds are the project's already-
+# stated promotion rules (Easy->Medium qualifying difficulty>=2, Medium->Hard
+# qualifying difficulty>=3, "strong answer" >=0.75, rolling average over the last 5
+# scores -- the same window convention used elsewhere for avg_perf), applied here
+# retrospectively as a read-only label over a finished session, never prospectively
+# as a decision. This must never become a second adaptive mechanism: the PPO+
+# guardrail controller in _adapt_difficulty/_apply_guardrails remains the sole
+# authority over actual difficulty decisions during a live session.
+_STRONG_ANSWER_THRESHOLD = 0.75
+_EASY_TO_MEDIUM_ROLLING_THRESHOLD = 0.70
+_MEDIUM_TO_HARD_ROLLING_THRESHOLD = 0.75
+_MEDIUM_ELIGIBLE_DIFFICULTY = 2   # Easy->Medium qualifying answers (i.e. Easy-tier answers being aced) must be served at this level or above
+_MEDIUM_TIER_DIFFICULTY = 3       # an answer actually served at the Medium tier itself (mirrors _HARD_TIER_DIFFICULTY's
+                                  # own distinction from _HARD_ELIGIBLE_DIFFICULTY below) -- NOT the same threshold as
+                                  # _MEDIUM_ELIGIBLE_DIFFICULTY, which is deliberately lower (Easy tier's own ceiling,
+                                  # used only for the completed_easy promotion-eligibility check, not for "reached_medium")
+_HARD_ELIGIBLE_DIFFICULTY = 3     # Medium->Hard qualifying answers must be served at this level or above
+_HARD_TIER_DIFFICULTY = 4         # an answer actually served at the Hard tier itself
+
+
+def _promotion_condition_met(q_results: list, min_served_difficulty: int, rolling_threshold: float) -> bool:
+    """True if, anywhere in this session's answer order, two *consecutive* answers
+    both scored >= _STRONG_ANSWER_THRESHOLD while both served at/above
+    `min_served_difficulty`, AND the rolling mean of the last 5 scores up to and
+    including the second of those two answers was >= `rolling_threshold`.
+
+    Both conditions (the two-consecutive-strong-answers streak and the rolling
+    average) are required, matching the project's stated promotion rule -- neither
+    alone is sufficient."""
+    scores = [float(r.get("score", 0.0)) for r in q_results]
+    diffs = [r.get("difficulty") for r in q_results]
+    for i in range(1, len(scores)):
+        d_prev, d_cur = diffs[i - 1], diffs[i]
+        if d_prev is None or d_cur is None:
+            continue
+        if d_prev < min_served_difficulty or d_cur < min_served_difficulty:
+            continue
+        if scores[i - 1] >= _STRONG_ANSWER_THRESHOLD and scores[i] >= _STRONG_ANSWER_THRESHOLD:
+            window = scores[: i + 1][-5:]
+            rolling_avg = sum(window) / len(window)
+            if rolling_avg >= rolling_threshold:
+                return True
+    return False
+
+
+def _compute_milestones(q_results: list) -> dict:
+    """Derived, read-only progression labels for the finished-session report.
+
+    Callers must pass only answers served AFTER the baseline warm-up phase
+    (i.e. with `current_difficulty` actually under adaptive/RL-or-guardrail
+    control, not the fixed baseline calibration schedule) -- see
+    `_update_session_state`'s `baseline_phase` tag and its filtered use in
+    `_check_and_persist_new_milestones`/`_generate_report`. Baseline questions
+    are served at a fixed difficulty (e.g. 2 then 3) for calibration, not
+    because anything was "reached" or "promoted"; including them here would
+    (and, before this fix, did) fire a misleading "Medium difficulty reached"
+    celebration on the very first baseline follow-up.
+
+    `reached_medium`/`reached_hard` report whether the session ever actually served
+    a (post-baseline) question at the Medium tier (>=3) or Hard tier (>=4)
+    difficulty -- purely descriptive of what happened, not a claim about why.
+
+    `completed_easy`/`completed_medium` report whether the Easy->Medium or
+    Medium->Hard promotion condition (see `_promotion_condition_met`) was ever
+    satisfied within the (post-baseline) answer history.
+
+    `completed_hard` is intentionally left `None`: the project has no additional
+    Hard-completion gate defined anywhere (CLAUDE.md flags this as an unresolved
+    product decision), so this function reports the absence of a rule rather than
+    inventing one.
+    """
+    diffs = [r.get("difficulty") for r in q_results if r.get("difficulty") is not None]
+    return {
+        "reached_medium": any(d >= _MEDIUM_TIER_DIFFICULTY for d in diffs),
+        "reached_hard": any(d >= _HARD_TIER_DIFFICULTY for d in diffs),
+        "completed_easy": _promotion_condition_met(q_results, _MEDIUM_ELIGIBLE_DIFFICULTY, _EASY_TO_MEDIUM_ROLLING_THRESHOLD),
+        "completed_medium": _promotion_condition_met(q_results, _HARD_ELIGIBLE_DIFFICULTY, _MEDIUM_TO_HARD_ROLLING_THRESHOLD),
+        "completed_hard": None,
+    }
+
+
+# Phase 7 — derived star rating. Inclusive lower bounds; a coding answer additionally
+# needs a full test-suite pass to reach 3 stars, regardless of how the validated
+# score reached 0.95+ (e.g. a cached/injected score must not bypass this).
+_STAR_THRESHOLDS = ((0.95, 3), (0.85, 2), (0.70, 1))
+
+
+def _compute_stars(validated_score: float, is_coding: bool,
+                    tests_passed: Optional[int] = None, tests_total: Optional[int] = None) -> int:
+    """Star rating for one finalized answer, derived purely from the authoritative
+    (backend-validated) score -- never a raw LLM score or untrusted frontend value.
+
+    Boundaries: <0.70 -> 0, [0.70,0.85) -> 1, [0.85,0.95) -> 2, >=0.95 -> 3.
+
+    Coding-specific gate: a coding answer can reach 3 stars only if, in addition to
+    validated_score>=0.95, a nonempty test suite exists and every test passed
+    (tests_passed == tests_total > 0); otherwise it's capped at 2."""
+    stars = 0
+    for threshold, pts in _STAR_THRESHOLDS:
+        if validated_score >= threshold:
+            stars = pts
+            break
+
+    if is_coding and stars == 3:
+        full_pass = tests_total is not None and tests_total > 0 and tests_passed == tests_total
+        if not full_pass:
+            stars = 2
+    return stars
+
+
+# ── Finalized credit allocation (fixed values -- not configurable, not a
+# suggestion; see the user-specified requirement this implements) ───────────
+# 5 credits: fully correct on the original first attempt.
+# 3 credits: correct using the first follow-up.
+# 1.5 credits: correct using the second follow-up.
+# 0 credits: still not correct after the available follow-ups.
+_CREDIT_BY_ATTEMPT_INDEX = (5.0, 3.0, 1.5)
+_MAX_FIRST_ATTEMPT_CREDIT = 5.0
+
+
+def _is_authoritatively_correct(ans: dict, q: dict) -> bool:
+    """Per-attempt correctness used only for credit allocation.
+
+    Coding: the sandbox's own accepted/passed verdict (`feedback["status"] ==
+    "accepted"`) -- the same authoritative signal `coding_executor.is_accepted`
+    already requires a full, nonempty test-suite pass for.
+
+    Verbal: reuses the evaluator's existing strong-answer criterion from
+    `_decide_and_inject_followup` (score>=0.85, no missing concepts, no
+    misconceptions, no weakest gap) -- i.e. exactly the condition the system
+    already treats as "good enough that no follow-up is warranted", rather
+    than inventing a new, separate correctness threshold.
+    """
+    fb = ans.get("feedback") or {}
+    if q.get("type") == "code":
+        return fb.get("status") == "accepted" or bool(fb.get("passed"))
+
+    score = float(ans.get("score", 0.0))
+    missing = fb.get("missing_concepts") or fb.get("what_was_incomplete") or []
+    incorrect = fb.get("incorrect_claims") or fb.get("what_was_incorrect") or []
+    weakest_gap = fb.get("weakest_gap")
+    has_gap = bool(weakest_gap and "None" not in str(weakest_gap) and str(weakest_gap).strip() != "")
+    return score >= 0.85 and not missing and not incorrect and not has_gap
+
+
+def _compute_credits(answers: list, questions_map: dict) -> dict:
+    """Finalized credit allocation over a session's finalized answers.
+
+    Groups each follow-up answer back to the root (non-follow-up) question it
+    probes via `parent_question_id` chains, then walks the chain -- original
+    answer, then follow-up 1, then follow-up 2 (if present) -- and awards
+    credit from the FIRST correct attempt found (see `_is_authoritatively_correct`),
+    or 0 if none was. Each root question is scored exactly once, from its
+    finalized answers only (retries are already collapsed to one finalized
+    answer per question by `_rollback_tentative_attempt` before this runs),
+    so credit is never awarded more than once or summed across attempts.
+    Coding and verbal questions use the identical 5/3/1.5/0 point scale.
+    """
+    root_of: Dict[str, str] = {}
+    chains: Dict[str, list] = {}
+    main_question_ids: list = []
+    seen_roots: set = set()
+
+    for ans in answers:
+        qid = ans.get("question_id", "")
+        q = questions_map.get(qid, {})
+        parent = q.get("parent_question_id")
+        root = root_of.get(parent, parent) if parent else qid
+        root_of[qid] = root
+        chains.setdefault(root, []).append(ans)
+        if root == qid and qid not in seen_roots:
+            seen_roots.add(qid)
+            main_question_ids.append(qid)
+
+    per_question: Dict[str, dict] = {}
+    for root in main_question_ids:
+        chain = chains.get(root, [])
+        credit = 0.0
+        earned_at_attempt = None
+        for idx, ans in enumerate(chain[:len(_CREDIT_BY_ATTEMPT_INDEX)]):
+            attempt_q = questions_map.get(ans.get("question_id", ""), {})
+            if _is_authoritatively_correct(ans, attempt_q):
+                credit = _CREDIT_BY_ATTEMPT_INDEX[idx]
+                earned_at_attempt = idx
+                break
+        per_question[root] = {"credit": credit, "earned_at_attempt": earned_at_attempt}
+
+    total_earned = sum(v["credit"] for v in per_question.values())
+    max_possible = _MAX_FIRST_ATTEMPT_CREDIT * len(main_question_ids)
+    return {
+        "per_question": per_question,
+        "total_earned_credits": round(total_earned, 2),
+        # Rule: max possible = 5 * number of eligible (asked) interview questions.
+        "max_possible_first_attempt_credits": round(max_possible, 2),
+    }
 
 
 def _make_recommendations(missing: dict) -> list:
@@ -195,11 +427,29 @@ class InterviewOrchestrator:
 
         c_topics = config.get("c_topics") or []
         dsa_topics = config.get("dsa_topics") or []
+        # coding_target: an explicit minimum number of coding questions for the session
+        # (None = no quota, preserving the selector's existing verbal/code alternation
+        # exactly as before). allow_topic_backfill: whether the selector may cross into
+        # topics outside c_topics/dsa_topics when the requested topics run out of
+        # questions -- defaults to True (the selector's pre-existing behavior); permission
+        # to backfill is never inferred, only ever explicit via this flag.
+        coding_target = config.get("coding_target")
+        allow_topic_backfill = bool(config.get("allow_topic_backfill", True))
 
         questions: List[dict] = []
         if self._select_questions_fn:
             try:
-                questions = self._select_questions_fn(c_topics, dsa_topics, effective_num, start_diff)
+                questions = self._select_questions_fn(
+                    c_topics, dsa_topics, effective_num, start_diff,
+                    coding_target=coding_target, allow_topic_backfill=allow_topic_backfill,
+                )
+            except TypeError:
+                # A selector injected by a test/caller with the older 4-positional-arg
+                # signature -- fall back rather than silently returning no questions.
+                try:
+                    questions = self._select_questions_fn(c_topics, dsa_topics, effective_num, start_diff)
+                except Exception:
+                    questions = []
             except Exception:
                 questions = []
 
@@ -227,6 +477,15 @@ class InterviewOrchestrator:
             "last_question_type": "",
             "code_streak": 0,
             "verbal_streak": 0,
+            # Observability: the PPO/heuristic difficulty proposal before guardrails,
+            # and the action actually applied after them -- QuestionTypePolicy only
+            # ever consults the latter (see _next_type_from_action).
+            "proposed_difficulty_action": None,
+            "applied_difficulty_action": None,
+            "last_validated_score": None,
+            "question_type_decision": None,
+            "coding_target": coding_target,
+            "allow_topic_backfill": allow_topic_backfill,
             "last_topic": "",
             "topic_counts": {},
             "pending_next": False,
@@ -293,6 +552,7 @@ class InterviewOrchestrator:
         """
         async with self._lock:
             self._state["status"] = "in_progress"
+            self._init_topic_evidence()
             q = self._select_and_send_question()
             if q is None:
                 report = await self._finalize_session()
@@ -467,6 +727,11 @@ class InterviewOrchestrator:
             feedback["authoritative_best_answer"] = best_answer is not None
             feedback["best_answer"] = best_answer
 
+            # Phase 1/2: concept evidence + recovery targeting (verbal only, matching
+            # the existing weakness-map precedent of excluding code attempts from
+            # concept-level classification -- see concept_evidence.py docstring).
+            self._record_concept_evidence(current_q or {}, eval_result, attempt_payload, save_res, is_followup)
+
             attempt_rec = {
                 "question": current_q or {},
                 "transcript": transcript,
@@ -490,6 +755,10 @@ class InterviewOrchestrator:
                 "followups_count": int(self._state.get("followups_count", 0)),
                 "consecutive_followups": int(self._state.get("consecutive_followups", 0)),
                 "followup_history_len": len(self._state.get("followup_history", [])),
+                "code_streak": int(self._state.get("code_streak", 0)),
+                "verbal_streak": int(self._state.get("verbal_streak", 0)),
+                "last_question_type": str(self._state.get("last_question_type", "")),
+                "pending_comprehensive_feedback_root": self._state.get("pending_comprehensive_feedback_root"),
             }
 
             # Update state first (so _adapt_difficulty sees correct answered count)
@@ -599,12 +868,23 @@ class InterviewOrchestrator:
         tests_total: int,
         stdout: str,
         stderr: str,
+        status: str = "",
+        client_submission_id: str = "",
+        test_results: Optional[list] = None,
     ) -> dict:
         """
         Handle a code submission end-to-end.
-        Returns: {feedback, difficulty_update|None, hint|None, next_action}
+        Returns: {feedback, difficulty_update|None, hint|None, next_action}, or
+        {type: "error", message} if `question_id` refers to a question the session has
+        already moved past (a stale/duplicate-resend from a client that hasn't caught up
+        with `next_question` yet) — rejected rather than silently re-scored.
         """
         async with self._lock:
+            if question_id and self._is_stale_question(question_id):
+                return {
+                    "type": "error",
+                    "message": "This question has already been completed. Please refresh.",
+                }
             current_q = self._get_current_question(question_id)
 
             # Stop timer
@@ -658,6 +938,8 @@ class InterviewOrchestrator:
                 passed, tests_passed, tests_total, stdout, stderr,
                 attempt_number=lifetime_attempt_num,
                 comparison=comparison,
+                status=status,
+                test_results=test_results,
             )
 
             raw_score = float(result.get("final_score", 0.5))
@@ -707,6 +989,7 @@ class InterviewOrchestrator:
                 "missing_concepts": result.get("missing_concepts", []),
                 "feedback_json": result,
                 "attempt_number": lifetime_attempt_num,
+                "client_submission_id": client_submission_id or None,
             }
             if cid:
                 try:
@@ -718,6 +1001,44 @@ class InterviewOrchestrator:
             result["is_best"] = bool(is_best_flag)
             result["authoritative_best_answer"] = best_answer is not None
             result["best_answer"] = best_answer
+            is_duplicate_submission = bool(save_res and save_res.get("duplicate_submission"))
+            result["duplicate_submission"] = is_duplicate_submission
+            if is_duplicate_submission:
+                # `lifetime_attempt_num` above was computed from a pre-insert DB count,
+                # before save_attempt's idempotency check ran -- it does not know this
+                # request didn't actually create a new row. Report the real, already-
+                # recorded attempt number instead of silently incrementing it.
+                lifetime_attempt_num = int(save_res.get("attempt_number", lifetime_attempt_num))
+                result["attempt_number"] = lifetime_attempt_num
+
+                # Critical idempotency requirement: a resend must not reprocess session
+                # state a second time -- _update_session_state/_adapt_difficulty below
+                # would otherwise double-count this answer (main_questions_count,
+                # scores, difficulty adaptation, follow-up injection) even though the
+                # DB layer above correctly deduped the attempt row. Return the exact
+                # response already computed for the original submission instead.
+                existing = next(
+                    (r for r in self._active_question_attempts.get(qid, [])
+                     if r.get("client_submission_id") == client_submission_id and client_submission_id),
+                    None,
+                )
+                if existing is not None:
+                    dup_feedback = dict(existing["feedback"])
+                    dup_feedback["duplicate_submission"] = True
+                    return {
+                        "feedback": dup_feedback,
+                        "difficulty_update": existing.get("difficulty_update"),
+                        "next_action": "session_end" if self._no_further_turn() else "wait_for_next",
+                    }
+                # No in-memory record (e.g. a restart between the original submission
+                # and this resend) -- state was never reprocessed for it in this
+                # process either, so it's still correct to skip reprocessing now;
+                # just report the freshly-recomputed (but not re-applied) feedback.
+                return {
+                    "feedback": result,
+                    "difficulty_update": None,
+                    "next_action": "session_end" if self._no_further_turn() else "wait_for_next",
+                }
 
             attempt_rec = {
                 "question": current_q or {},
@@ -730,6 +1051,7 @@ class InterviewOrchestrator:
                 "eval_result": result,
                 "attempt_number": lifetime_attempt_num,
                 "is_best": bool(is_best_flag),
+                "client_submission_id": client_submission_id or None,
             }
             self._active_question_attempts.setdefault(qid, []).append(attempt_rec)
 
@@ -742,6 +1064,10 @@ class InterviewOrchestrator:
                 "followups_count": int(self._state.get("followups_count", 0)),
                 "consecutive_followups": int(self._state.get("consecutive_followups", 0)),
                 "followup_history_len": len(self._state.get("followup_history", [])),
+                "code_streak": int(self._state.get("code_streak", 0)),
+                "verbal_streak": int(self._state.get("verbal_streak", 0)),
+                "last_question_type": str(self._state.get("last_question_type", "")),
+                "pending_comprehensive_feedback_root": self._state.get("pending_comprehensive_feedback_root"),
             }
 
             # Update state
@@ -780,6 +1106,16 @@ class InterviewOrchestrator:
 
             all_done = self._no_further_turn()
 
+            # Attach the resolved difficulty_update to the stored attempt record (same
+            # dict object held in _active_question_attempts) so a later duplicate
+            # resend's short-circuit above can return exactly what was already decided,
+            # without calling _adapt_difficulty a second time.
+            attempt_rec["difficulty_update"] = {
+                "new_difficulty": new_diff,
+                "reason": reason,
+                "action": action,
+            }
+
             return {
                 "feedback": result,
                 "difficulty_update": {
@@ -817,8 +1153,23 @@ class InterviewOrchestrator:
         for key in ("main_questions_count", "followups_count", "consecutive_followups"):
             if key in self._pre_attempt_state:
                 self._state[key] = self._pre_attempt_state[key]
+        # A retried attempt must not corrupt code/verbal streak bookkeeping either --
+        # _update_session_state bumps these on every tentative attempt, including
+        # ones later discarded by a retry, so they must roll back exactly like scores/answers.
+        for key in ("code_streak", "verbal_streak", "last_question_type"):
+            if key in self._pre_attempt_state:
+                self._state[key] = self._pre_attempt_state[key]
         if "followup_history_len" in self._pre_attempt_state:
             del self._state.setdefault("followup_history", [])[self._pre_attempt_state["followup_history_len"]:]
+        # A retried follow-up-2 attempt must not leave a stale comprehensive-feedback
+        # trigger armed from the discarded attempt (_update_session_state sets this
+        # tentatively, same as the streak fields above).
+        if "pending_comprehensive_feedback_root" in self._pre_attempt_state:
+            prior = self._pre_attempt_state["pending_comprehensive_feedback_root"]
+            if prior is None:
+                self._state.pop("pending_comprehensive_feedback_root", None)
+            else:
+                self._state["pending_comprehensive_feedback_root"] = prior
 
 
     # ── Primary-question budget (num_questions counts PRIMARY questions only) ──────────────────────────
@@ -860,11 +1211,16 @@ class InterviewOrchestrator:
         return False
 
     def _decorate_question_payload(self, q: dict, idx: int) -> dict:
-        """Add turn/primary/follow-up numbering to a question payload copy.
+        """Add turn/primary/follow-up numbering to a question payload copy, and redact
+        hidden test cases before this dict goes out over the wire.
 
         `turn_index` is kept (position in the delivered sequence, follow-ups included) for API compatibility;
         `primary_question_index` counts primary questions only; a follow-up carries the index of the primary
-        question it continues in `parent_question_index`."""
+        question it continues in `parent_question_index`.
+
+        The caller always passes a shallow `dict(raw_q)` copy, so rebinding `q["test_cases"]`
+        to a new list here (rather than mutating entries in place) leaves the original
+        question-bank test cases — the server-side re-execution source of truth — untouched."""
         is_fu = self._is_followup_q(q)
         primaries = sum(1 for x in self._question_queue[:idx + 1] if not self._is_followup_q(x))
         q["turn_index"] = idx + 1
@@ -872,6 +1228,22 @@ class InterviewOrchestrator:
         q["is_followup"] = is_fu
         q["primary_question_index"] = max(primaries, 1)
         q["parent_question_index"] = max(primaries, 1) if is_fu else None
+
+        test_cases = q.get("test_cases")
+        if isinstance(test_cases, list):
+            redacted = []
+            for tc in test_cases:
+                if not isinstance(tc, dict):
+                    redacted.append(tc)
+                elif tc.get("is_hidden"):
+                    redacted.append({
+                        "id": tc.get("id"),
+                        "is_hidden": True,
+                        "is_mandatory": tc.get("is_mandatory", False),
+                    })
+                else:
+                    redacted.append(dict(tc))
+            q["test_cases"] = redacted
         return q
 
     def _count_skipped_turn(self, q: Optional[dict]) -> None:
@@ -1034,6 +1406,24 @@ class InterviewOrchestrator:
                 if qid:
                     self._in_retry_turn[qid] = False
 
+            # The answer for this turn is now finalized (no further retry is possible
+            # once we advance past it) -- this is the authoritative point to check for
+            # newly-achieved milestones, per the Phase 1 finalization definition.
+            new_milestone_events = self._check_and_persist_new_milestones()
+
+            # Comprehensive feedback (second-follow-up completion): scheduled as a
+            # background task, never awaited here, so it never delays serving the
+            # next question. _update_session_state only arms this flag once the
+            # answer is genuinely finalized and not a tentative/rolled-back retry.
+            pending_root = self._state.pop("pending_comprehensive_feedback_root", None)
+            if pending_root:
+                # Tell the client generation has started immediately (Part 7.2's
+                # lifecycle), so it can show a "generating" state instead of silence;
+                # the background task below later overwrites this with a terminal
+                # completed/failed outcome once it finishes.
+                self._mark_comprehensive_feedback_result(pending_root, "generating", None)
+                asyncio.create_task(self._generate_comprehensive_feedback_background(pending_root))
+
             self._pre_attempt_state = None
             self._state["pending_next"] = False
             self._current_q_index += 1
@@ -1041,11 +1431,11 @@ class InterviewOrchestrator:
             q = self._select_and_send_question()
             if q is None:
                 report = await self._finalize_session()
-                return {"type": "session_end", "payload": {
+                return {"type": "session_end", "milestone_events": new_milestone_events, "payload": {
                     "report_id": report["id"],
                     "overall_score": report.get("overall_score", 0.0),
                 }}
-            return {"type": "question", "payload": q}
+            return {"type": "question", "milestone_events": new_milestone_events, "payload": q}
 
 
     async def request_hint(self, question_id: str) -> dict:
@@ -1056,6 +1446,11 @@ class InterviewOrchestrator:
         q = next((x for x in self._question_queue if x.get("id") == question_id), None)
         if q is None:
             return {"status": "error", "text": "Question not found.", "error": "Invalid question_id"}
+        # Recorded regardless of _get_hint's outcome (even an "unavailable" fallback
+        # still shows the candidate hint text) -- read back by _update_session_state
+        # below so the eventual answer's hint_given reflects a real request, and by
+        # _generate_report's hints_used count and the 💡-marked question rows.
+        self._state.setdefault("hinted_question_ids", set()).add(question_id)
         return await self._get_hint(q, mode="hint")
 
 
@@ -1101,6 +1496,18 @@ class InterviewOrchestrator:
         if self._current_q_index < len(self._question_queue):
             return self._question_queue[self._current_q_index]
         return None
+
+    def _is_stale_question(self, question_id: str) -> bool:
+        """True if `question_id` identifies a question at an earlier position than
+        `_current_q_index` — i.e. the session has already moved past it via
+        `next_question`/`skip_question`. A submission against such a question is a
+        stale resend (duplicate WS message, client that missed the turn advance, or a
+        reconnect racing an in-flight `next_question`) and must be rejected rather than
+        silently re-scored against an already-finalized question."""
+        for idx, q in enumerate(self._question_queue):
+            if q.get("id") == question_id:
+                return idx < self._current_q_index
+        return False
 
     def _select_and_send_question(self) -> Optional[dict]:
         """
@@ -1196,23 +1603,254 @@ class InterviewOrchestrator:
             )
 
     def _next_type_from_action(self, action_name: str, score: float, prev_type: str) -> str:
-        """Determine the preferred question type for the next question."""
+        """Determine the preferred type (code/verbal) for the next question.
+
+        Thin delegator: all actual priority logic lives in
+        `agents.question_selector.question_type_policy.decide_question_type`
+        (the single centralized QuestionTypePolicy) — never duplicated here.
+        `action_name` must already be the post-guardrail applied difficulty
+        action; this method never reads or writes `current_difficulty`.
+        """
         code_streak = int(self._state.get("code_streak", 0))
         verbal_streak = int(self._state.get("verbal_streak", 0))
 
-        if code_streak >= 2:
+        if not _QTYPE_POLICY_READY or question_type_policy is None:
+            # Should not happen (pure-stdlib module, no optional deps) --
+            # degrade to the session's own deterministic initial default
+            # rather than crash the turn.
             return "verbal"
-        if verbal_streak >= 2 and score >= 0.5:
-            return "code"
-        if action_name == "Easier":
-            return "verbal"
-        if action_name == "Harder" and code_streak < 2:
-            return "code"
-        if score >= 0.75 and code_streak < 2:
-            return "code"
-        if score <= 0.45:
-            return "verbal"
-        return "code" if prev_type == "verbal" and code_streak < 2 else "verbal"
+
+        upcoming = self._question_queue[self._current_q_index + 1:]
+        coding_available = any(q.get("type") == "code" for q in upcoming)
+        verbal_available = any(q.get("type") != "code" for q in upcoming)
+
+        coding_target = self._state.get("coding_target")
+        coding_quota_remaining = None
+        turns_remaining = None
+        if coding_target is not None:
+            coding_done = sum(
+                1 for a in self._state.get("answers", [])
+                if a.get("type") == "code"
+            )
+            coding_quota_remaining = max(0, int(coding_target) - coding_done)
+            turns_remaining = max(0, self._primary_budget() - int(self._state.get("main_questions_count", 0)))
+
+        decision = question_type_policy.decide_question_type(
+            code_streak=code_streak,
+            verbal_streak=verbal_streak,
+            score=score,
+            applied_action=action_name,
+            previous_type=prev_type,
+            coding_available=coding_available,
+            verbal_available=verbal_available,
+            coding_quota_remaining=coding_quota_remaining,
+            turns_remaining=turns_remaining,
+            proposed_action=self._state.get("proposed_difficulty_action"),
+        )
+        self._state["question_type_decision"] = {
+            "selected_type": decision.selected_type,
+            "preferred_type": decision.preferred_type,
+            "reason": decision.reason,
+            "fallback": decision.fallback,
+            "eligible": decision.eligible,
+            "details": decision.details,
+        }
+        # selected_type is only None when neither type has an eligible question
+        # left in the queue (Case E) -- the session-end path (queue exhaustion)
+        # already handles that separately, so fall back to the raw preference
+        # here purely so `next_question_type` always holds a valid string.
+        return decision.selected_type or decision.preferred_type
+
+    # ── Phase 1/2: evidence tracking + topic-aware routing ──────────────────
+    # Purely additive instrumentation around the existing PPO/guardrail/
+    # QuestionTypePolicy pipeline above -- see agents/evidence/concept_evidence.py
+    # and agents/question_selector/topic_router.py module docstrings for the
+    # exact design contract. Every method here is wrapped so a failure (e.g.
+    # DB unavailable, missing candidate_id in demo mode) degrades to "no
+    # evidence available" rather than ever raising into the turn loop.
+
+    def _init_topic_evidence(self) -> None:
+        """Session start (Phase 2.2): load this candidate's topic-scoped historical
+        evidence for the selected topics only -- a strong showing in one topic
+        must never read as evidence for another."""
+        self._state.setdefault("recovery_attempts_by_concept", {})
+        self._state.setdefault("asked_concepts_this_session", [])
+        self._state["recovery_target_concept"] = None
+        self._state["recovery_target_difficulty"] = None
+        session_topics = sorted({str(q.get("topic", "")) for q in self._question_queue if q.get("topic")})
+        self._state["session_topic_keys"] = session_topics
+        self._state["concept_evidence_events"] = []
+        self._state["topic_concept_evidence"] = {}
+        if not _EVIDENCE_READY or concept_evidence is None:
+            return
+        cid = str(self._state.get("candidate_id", ""))
+        if not cid or not session_topics:
+            return
+        try:
+            from services.storage.database import get_concept_evidence_events
+            events = get_concept_evidence_events(cid, topics=session_topics)
+            self._state["concept_evidence_events"] = events
+            self._state["topic_concept_evidence"] = concept_evidence.summarize_topic_evidence(events, topics=session_topics)
+        except Exception:
+            pass
+
+    def _record_concept_evidence(
+        self,
+        current_q: dict,
+        eval_result: dict,
+        attempt_payload: dict,
+        save_res: Optional[dict],
+        is_followup: bool,
+    ) -> None:
+        """After a verbal attempt is saved (Phase 1.2): expand its covered/missing
+        concepts into per-concept evidence events, persist them, refresh this
+        session's topic-scoped classification, and -- when this was a weak
+        PRIMARY answer -- decide a recovery target concept for the NEXT
+        question-selection pass (Phase 2.4). Never raises; a failure here
+        only means evidence isn't recorded for this turn, nothing else.
+        """
+        if not _EVIDENCE_READY or concept_evidence is None or topic_router is None:
+            return
+        cid = str(self._state.get("candidate_id", ""))
+        attempt_id = (save_res or {}).get("attempt_id")
+        if not cid or not attempt_id or not current_q:
+            return
+        try:
+            events = concept_evidence.extract_concept_events(
+                candidate_id=cid,
+                session_id=str(self._state.get("id", "")),
+                attempt_id=str(attempt_id),
+                question_id=str(attempt_payload.get("question_id", "")),
+                parent_question_id=attempt_payload.get("parent_question_id"),
+                topic=str(current_q.get("topic", "")),
+                difficulty=current_q.get("difficulty"),
+                attempt_type=attempt_payload.get("attempt_type", "primary"),
+                covered_concepts=attempt_payload.get("covered_concepts", []),
+                missing_concepts=attempt_payload.get("missing_concepts", []),
+                question=current_q,
+            )
+            if events:
+                try:
+                    from services.storage.database import save_concept_evidence_events
+                    save_concept_evidence_events(events)
+                except Exception:
+                    pass
+                self._state["concept_evidence_events"].extend(events)
+                asked = set(self._state.get("asked_concepts_this_session", []))
+                asked.update(e["concept_key"] for e in events)
+                self._state["asked_concepts_this_session"] = sorted(asked)
+
+            session_topics = self._state.get("session_topic_keys", [])
+            self._state["topic_concept_evidence"] = concept_evidence.summarize_topic_evidence(
+                self._state["concept_evidence_events"], topics=session_topics
+            )
+
+            # Recovery targeting (Phase 2.4): only a PRIMARY struggle starts a new
+            # recovery target -- a follow-up's own outcome already feeds the
+            # independent-evidence rules at the classification level above, and
+            # letting it ALSO re-target recovery risks a tight primary/follow-up
+            # feedback loop the stop-probing rule isn't designed to bound.
+            if is_followup:
+                return
+            missing = list(eval_result.get("missing_concepts", []))
+            incorrect = list(eval_result.get("incorrect_claims", []))
+            score = float(eval_result.get("final_score", attempt_payload.get("validated_score", 0.5)))
+            weakest_gap = eval_result.get("weakest_gap")
+            has_gap = bool(weakest_gap and "None" not in str(weakest_gap) and str(weakest_gap).strip() != "")
+            is_weak = bool(missing or incorrect or score < 0.80 or has_gap)
+
+            if not is_weak:
+                self._state["recovery_target_concept"] = None
+                self._state["recovery_target_difficulty"] = None
+                return
+
+            concept_text = (str(weakest_gap or "").strip()) or (missing[0] if missing else "")
+            if not concept_text:
+                self._state["recovery_target_concept"] = None
+                self._state["recovery_target_difficulty"] = None
+                return
+
+            concept_key = concept_evidence.normalize_concept_text(concept_text)
+            topic_key = str(current_q.get("topic", ""))
+            topic_ev = self._state.get("topic_concept_evidence", {}).get(topic_key, {})
+            concept_state = topic_ev.get(concept_key, {}).get("state")
+            attempts_by_concept = self._state.setdefault("recovery_attempts_by_concept", {})
+            attempts_so_far = int(attempts_by_concept.get(concept_key, 0))
+
+            remaining_slots = max(0, self._primary_budget() - int(self._state.get("main_questions_count", 0)))
+            all_topic_evidence = self._state.get("topic_concept_evidence", {})
+            remaining_topics_needing_coverage = sum(
+                1 for t in session_topics
+                if t != topic_key and any(
+                    v.get("state") in (concept_evidence.INSUFFICIENT, concept_evidence.TENTATIVE_GAP)
+                    for v in all_topic_evidence.get(t, {}).values()
+                )
+            )
+
+            if topic_router.should_attempt_recovery(
+                concept_state=concept_state,
+                recovery_attempts_so_far=attempts_so_far,
+                remaining_primary_slots=remaining_slots,
+                remaining_topics_needing_coverage=remaining_topics_needing_coverage,
+            ):
+                current_diff = int(self._state.get("current_difficulty", 3))
+                self._state["recovery_target_concept"] = concept_key
+                self._state["recovery_target_difficulty"] = max(1, current_diff - 1) if current_diff > 1 else current_diff
+                attempts_by_concept[concept_key] = attempts_so_far + 1
+            else:
+                self._state["recovery_target_concept"] = None
+                self._state["recovery_target_difficulty"] = None
+        except Exception:
+            pass
+
+    def _log_routing_decision(self, new_diff: int, fu_q: Optional[dict], new_q: List[dict]) -> None:
+        """Phase 3: log one structured routing-decision record for the next
+        primary question about to be served, via the existing SessionLogger
+        (`self._logger.log_turn`) -- never written into any candidate-facing
+        payload. Best-effort only: never raises into `_rebuild_remaining_questions`.
+        """
+        if not (_EVIDENCE_READY and topic_router is not None and self._logger):
+            return
+        served = fu_q if fu_q else (new_q[0] if new_q else None)
+        if not served:
+            return
+        try:
+            topic = str(served.get("topic", ""))
+            target_concept = self._state.get("recovery_target_concept")
+            topic_ev = self._state.get("topic_concept_evidence", {}).get(topic, {})
+            concept_state = topic_ev.get(target_concept, {}).get("state") if target_concept else None
+            independent_count = topic_ev.get(target_concept, {}).get("observations", 0) if target_concept else 0
+            session_topics = self._state.get("session_topic_keys", [])
+            uncovered_topics = sum(
+                1 for t in session_topics if any(
+                    v.get("state") in (concept_evidence.INSUFFICIENT, concept_evidence.TENTATIVE_GAP)
+                    for v in self._state.get("topic_concept_evidence", {}).get(t, {}).values()
+                )
+            )
+            record = topic_router.log_routing_decision(
+                candidate_id=str(self._state.get("candidate_id", "")),
+                session_id=str(self._state.get("id", "")),
+                primary_question_number=int(self._state.get("main_questions_count", 0)) + 1,
+                topic=topic,
+                target_concept=target_concept,
+                concept_state=concept_state,
+                independent_evidence_count=independent_count,
+                ppo_recommendation=self._state.get("proposed_difficulty_action"),
+                applied_difficulty_action=self._state.get("applied_difficulty_action"),
+                served_question_id=str(served.get("id", "")),
+                served_difficulty=served.get("difficulty"),
+                is_followup=bool(fu_q is not None and served is fu_q),
+                parent_question_id=served.get("parent_question_id"),
+                prerequisite_assessed=bool(target_concept and served.get("difficulty") is not None and new_diff is not None and served.get("difficulty") < new_diff),
+                routing_overridden_ppo=False,
+                override_reason=None,
+                coverage_result="served" if target_concept is None or served.get("difficulty") is not None else "no_suitable_question",
+                remaining_primary_slots=max(0, self._primary_budget() - int(self._state.get("main_questions_count", 0))),
+                topic_coverage_status=f"{len(session_topics) - uncovered_topics}/{len(session_topics)} topics fully covered" if session_topics else None,
+            )
+            self._logger.log_turn(record)
+        except Exception:
+            pass
 
     def _rebuild_remaining_questions(self, new_diff: int) -> None:
         """Replace unanswered questions with personalized ones at new_diff, avoiding seen questions."""
@@ -1236,6 +1874,18 @@ class InterviewOrchestrator:
             exclude_ids = set(self._state.get("question_history", [])) | {q.get("id") for q in self._state.get("answers", [])}
             needed = (remaining - 1) if fu_q else remaining
             if needed > 0:
+                # The coding quota is for the whole session; only the still-unanswered
+                # tail is being rebuilt here, so pass what's still owed, not the
+                # original total -- questions already placed at/before current_q_index
+                # (answered or not) already count toward it and must not be re-demanded.
+                coding_target = self._state.get("coding_target")
+                remaining_coding_target = None
+                if coding_target is not None:
+                    coding_so_far = sum(
+                        1 for q in self._question_queue[: self._current_q_index + 1]
+                        if q.get("type") == "code"
+                    )
+                    remaining_coding_target = max(0, int(coding_target) - coding_so_far)
                 new_q = self._select_questions_fn(
                     self._state.get("c_topics", []),
                     self._state.get("dsa_topics", []),
@@ -1243,6 +1893,8 @@ class InterviewOrchestrator:
                     new_diff,
                     exclude_ids=exclude_ids,
                     candidate_state=self._state,
+                    coding_target=remaining_coding_target,
+                    allow_topic_backfill=bool(self._state.get("allow_topic_backfill", True)),
                 )
             else:
                 new_q = []
@@ -1255,6 +1907,10 @@ class InterviewOrchestrator:
             elif fu_q:
                 if self._current_q_index + 1 >= len(self._question_queue) or self._question_queue[self._current_q_index + 1].get("id") != fu_q.get("id"):
                     self._question_queue.insert(self._current_q_index + 1, fu_q)
+
+            # Phase 3: structured, explainable routing-decision log (never
+            # exposed to the candidate-facing response -- log only).
+            self._log_routing_decision(new_diff, fu_q, new_q)
         except TypeError:
             try:
                 needed = (remaining - 1) if fu_q else remaining
@@ -1369,8 +2025,12 @@ class InterviewOrchestrator:
         stderr: str,
         attempt_number: int = 1,
         comparison: Optional[dict] = None,
+        status: str = "",
+        test_results: Optional[list] = None,
     ) -> dict:
         """Generate code feedback via FeedbackAgent (sync) or fallback."""
+        status = str(status or "").lower()
+        pass_rate = (tests_passed / tests_total) if tests_total > 0 else (1.0 if passed else 0.0)
         result: Optional[dict] = None
         if _FEEDBACK_READY and FEEDBACK_AGENT is not None:
             try:
@@ -1386,6 +2046,8 @@ class InterviewOrchestrator:
                     turn_number=len(self._state.get("scores", [])) + 1,
                     attempt_number=attempt_number,
                     comparison=comparison,
+                    execution_status=status,
+                    test_results=test_results,
                 )
             except Exception as feedback_err:
                 if self._logger:
@@ -1404,12 +2066,26 @@ class InterviewOrchestrator:
             if stderr and not passed:
                 justification += f" Compiler output: {stderr[:80]}"
 
+            fallback_failed_cases: list = []
+            for tc in (test_results or []):
+                if tc.get("passed"):
+                    continue
+                is_hidden = bool(tc.get("is_hidden"))
+                entry = {"id": tc.get("test_id") or tc.get("id") or "", "is_hidden": is_hidden,
+                         "status": tc.get("status", "wrong_answer")}
+                if not is_hidden:
+                    entry["input"] = tc.get("input", "")
+                    entry["expected"] = tc.get("expected", "")
+                    entry["actual"] = tc.get("stdout", "")
+                fallback_failed_cases.append(entry)
+
             result = {
                 "final_score": round(score, 3),
                 "justification": justification,
                 "strong_points": ["Correct logic — all tests passed"] if passed else [],
                 "vague_points": [] if passed else ["Review edge cases", "Check boundary conditions"],
                 "missing_concepts": [] if passed else ["Boundary conditions", "Error handling"],
+                "failed_test_cases": fallback_failed_cases,
                 "decision_source": "sandbox_evaluator",
                 "attempt_number": attempt_number,
                 "comparison": comparison,
@@ -1418,17 +2094,27 @@ class InterviewOrchestrator:
         if self._validator:
             try:
                 rs = float(result.get("final_score", 0.5))
-                ev = {"mandatory_pass": bool(passed), "mistake_penalty": 0.0}
+                ev = {
+                    "mandatory_pass": bool(passed),
+                    "mistake_penalty": 0.0,
+                    "execution_status": status,
+                    "pass_rate": pass_rate,
+                }
                 v = self._validator.validate(rs, ev, is_coding=True)
                 result["final_score"] = float(v.get("validated_score", rs))
                 result["validation_trace"] = v.get("validation_trace", [])
+                result["is_infrastructure_failure"] = v.get("is_infrastructure_failure", False)
             except Exception:
                 pass
 
         result["tests_passed"] = tests_passed
         result["tests_total"] = tests_total
         result["passed"] = passed
-        result["status"] = result.get("status", "accepted" if passed else "failed")
+        # Prefer the real sandbox-reported status over FeedbackAgent's own derivation
+        # (which falls back to stderr substring-sniffing and cannot itself produce
+        # "timeout"/"memory_limit" — see agents/validation/score_validator.py's
+        # memory-limit branch, which depends on this being the real classification).
+        result["status"] = status or result.get("status", "accepted" if passed else "failed")
         result["pass_rate"] = tests_passed / max(tests_total, 1)
 
         return result
@@ -1591,12 +2277,18 @@ class InterviewOrchestrator:
         baseline_max = self._state["baseline_max_questions"]
         answered_main = int(self._state.get("main_questions_count", 0)) or len(self._state["scores"])
         current_diff = int(self._state["current_difficulty"])
+        # QuestionTypePolicy input: the authoritative, already-validated score for
+        # this turn (never a tentative/intermediate one -- `score` is only ever
+        # passed in here post-ScoreValidator by the caller).
+        self._state["last_validated_score"] = float(score)
 
         # ── BASELINE PHASE ────────────────────────────────────────────────
         if (mode == "demo_rl" or baseline_min > 0) and not self._state["baseline_complete"]:
             self._state["last_decision_source"] = "baseline_warmup"
             self._state["rl_status"] = "baseline_warmup"
             self._state["raw_rl_action"] = None
+            self._state["proposed_difficulty_action"] = "Baseline"
+            self._state["applied_difficulty_action"] = "Baseline"
             self._state["guardrail_applied"] = None
             target = self._baseline_phase_difficulty(answered_main - 1)  # answered_main includes current main Q
             if target != current_diff:
@@ -1632,13 +2324,15 @@ class InterviewOrchestrator:
                 new_diff = self._baseline_target_difficulty(baseline_avg, current_diff)
                 self._state["baseline_complete"] = True
                 self._state["rl_enabled"] = True
-                self._state["next_question_type"] = self._next_type_from_action(
-                    "Baseline", baseline_avg, str(self._state.get("last_question_type", "verbal"))
-                )
                 if new_diff != current_diff:
                     self._state["current_difficulty"] = new_diff
                     self._state["difficulty_history"].append(new_diff)
                     self._rebuild_remaining_questions(new_diff)
+                # QuestionTypePolicy must see availability from the FINAL eligible
+                # queue, so this runs only after any difficulty-triggered rebuild above.
+                self._state["next_question_type"] = self._next_type_from_action(
+                    "Baseline", baseline_avg, str(self._state.get("last_question_type", "verbal"))
+                )
                 return (
                     self._state["current_difficulty"],
                     f"Baseline established in {len(baseline_scores)} main question(s) "
@@ -1692,6 +2386,11 @@ class InterviewOrchestrator:
         self._last_guardrail_name = None
         action_idx = self._apply_guardrails(action_idx, score, avg_perf, conf, hes, diff_norm)
         final_action_name = _ACTION_IDX_TO_NAME.get(action_idx, "Same")
+        # QuestionTypePolicy observability: the raw proposal (PPO or heuristic
+        # recovery) vs. the action actually applied after guardrails. Only
+        # `applied_difficulty_action` is ever consulted for question-type decisions.
+        self._state["proposed_difficulty_action"] = action_name
+        self._state["applied_difficulty_action"] = final_action_name
 
         if self._last_guardrail_name:
             decision_source = self._last_guardrail_name.lower()
@@ -1709,16 +2408,17 @@ class InterviewOrchestrator:
             current_diff
         )
 
-        # Update next question type
-        self._state["next_question_type"] = self._next_type_from_action(
-            final_action_name, score, str(self._state.get("last_question_type", "verbal"))
-        )
-
         # Apply difficulty change
         if new_diff != current_diff:
             self._state["current_difficulty"] = new_diff
             self._state["difficulty_history"].append(new_diff)
             self._rebuild_remaining_questions(new_diff)
+
+        # Update next question type -- after any rebuild above, so QuestionTypePolicy
+        # sees availability from the FINAL eligible queue, not the pre-rebuild one.
+        self._state["next_question_type"] = self._next_type_from_action(
+            final_action_name, score, str(self._state.get("last_question_type", "verbal"))
+        )
 
         self._state["rl_last_action"] = final_action_name if raw_source == "ppo" else None
         return new_diff, reason, final_action_name
@@ -1882,8 +2582,17 @@ class InterviewOrchestrator:
         self._state.setdefault("timing_modifiers", []).append(t_mod)
 
         qid = question.get("id", "")
+        hint_given = hint_given or (qid in self._state.get("hinted_question_ids", set()))
         topic = question.get("topic", "general")
         qtype = "code" if question.get("type") == "code" else "verbal"
+        # An infrastructure failure (sandbox daemon outage, etc.) is never a candidate-
+        # caused outcome -- QuestionTypePolicy's streak/previous-type bookkeeping must
+        # not be touched by it, matching infrastructure_errors' own isolation below.
+        is_infra_failure = bool(feedback.get("is_infrastructure_failure")) or feedback.get("status") == "sandbox_error"
+        if not is_infra_failure:
+            # Read by QuestionTypePolicy's alternating fallback (previous_type) -- this
+            # was previously never written, so that fallback always saw "" (a dead-state bug).
+            self._state["last_question_type"] = qtype
         is_followup = bool(
             str(qid).startswith("fu_")
             or question.get("parent_question_id")
@@ -1907,11 +2616,20 @@ class InterviewOrchestrator:
             "timing_modifier": t_mod,
             "feedback": feedback,
             "hint_given": hint_given,
+            # Was this answer served under the fixed baseline calibration schedule
+            # (_baseline_phase_difficulty), rather than genuine adaptive/RL-or-
+            # guardrail control? Read BEFORE this turn's own _adapt_difficulty call
+            # (which may flip baseline_complete to True as a RESULT of this answer),
+            # so it correctly reflects what served THIS question, not the next one.
+            # Used to keep milestone progression claims scoped to post-baseline
+            # answers only -- see _compute_milestones.
+            "baseline_phase": not bool(self._state.get("baseline_complete", False)),
         })
 
         if is_followup:
             self._state["followups_count"] = int(self._state.get("followups_count", 0)) + 1
-            self._state["consecutive_followups"] = int(self._state.get("consecutive_followups", 0)) + 1
+            new_consecutive = int(self._state.get("consecutive_followups", 0)) + 1
+            self._state["consecutive_followups"] = new_consecutive
             self._state.setdefault("followup_history", []).append({
                 "question_id": qid,
                 "text": question.get("text", ""),
@@ -1919,6 +2637,15 @@ class InterviewOrchestrator:
                 "score": score,
                 "target_concepts": question.get("target_concepts", []),
             })
+            # Comprehensive-feedback trigger: armed ONLY when this finalized answer is
+            # genuinely the second follow-up in its chain (not a skip -- _count_skipped_turn
+            # never reaches this branch -- and not an infra failure, already excluded above).
+            # Consumed and cleared by handle_next_question once this turn is truly committed
+            # (not rolled back by a later retry); see _rollback_tentative_attempt.
+            if new_consecutive >= 2 and not is_infra_failure:
+                root_id = self._find_root_question_id(qid)
+                if root_id:
+                    self._state["pending_comprehensive_feedback_root"] = root_id
         else:
             self._state["main_questions_count"] = int(self._state.get("main_questions_count", 0)) + 1
             self._state["consecutive_followups"] = 0
@@ -2026,9 +2753,10 @@ class InterviewOrchestrator:
             cp["attempted"] = tot_att
             cp["passed"] = tot_acc
             cp["pass_rate"] = self._state["coding_pass_rate"]
-            self._state["code_streak"] = int(self._state.get("code_streak", 0)) + 1
-            self._state["verbal_streak"] = 0
-        else:
+            if not is_infra_failure:
+                self._state["code_streak"] = int(self._state.get("code_streak", 0)) + 1
+                self._state["verbal_streak"] = 0
+        elif not is_infra_failure:
             self._state["verbal_streak"] = int(self._state.get("verbal_streak", 0)) + 1
             self._state["code_streak"] = 0
 
@@ -2046,6 +2774,242 @@ class InterviewOrchestrator:
 
         self._state["question_index"] = self._current_q_index
 
+    def _find_root_question_id(self, qid: str) -> Optional[str]:
+        """Walk `parent_question_id` pointers up from `qid` to the root
+        (non-follow-up) question's id. A follow-up's parent is the question it
+        directly continues (follow-up 2's parent is follow-up 1, not the
+        original -- see `_inject_followup_question`), so this walks the full
+        chain rather than reading one hop."""
+        questions_map: Dict[str, dict] = {q["id"]: q for q in self._question_queue}
+        for q in self._state.get("questions", []):
+            questions_map.setdefault(q["id"], q)
+        current = qid
+        seen: set = set()
+        while current and current not in seen:
+            seen.add(current)
+            q = questions_map.get(current)
+            if not q:
+                return current if current != qid else None
+            parent = q.get("parent_question_id")
+            if not parent:
+                return current
+            current = parent
+        return None
+
+    def _get_answer_chain(self, root_id: str) -> Tuple[List[dict], Dict[str, dict]]:
+        """The ordered [original, follow-up-1, follow-up-2, ...] finalized
+        answers for one root question, plus the qid->question lookup used to
+        resolve each answer's question text/type. Same chain-grouping logic as
+        `_compute_credits` (module-level function in this file), applied to a
+        single root instead of every root at once."""
+        questions_map: Dict[str, dict] = {q["id"]: q for q in self._state.get("questions", [])}
+        for q in self._question_queue:
+            questions_map.setdefault(q["id"], q)
+        root_of: Dict[str, str] = {}
+        chain: List[dict] = []
+        for ans in self._state.get("answers", []):
+            qid = ans.get("question_id", "")
+            q = questions_map.get(qid, {})
+            parent = q.get("parent_question_id")
+            root = root_of.get(parent, parent) if parent else qid
+            root_of[qid] = root
+            if root == root_id:
+                chain.append(ans)
+        return chain, questions_map
+
+    def _answer_to_stage_dict(self, ans: Optional[dict], questions_map: Dict[str, dict]) -> dict:
+        """One QAStage payload (see services/qwen/app.py) from a finalized
+        answer dict, or `{"available": False}` if the stage never happened."""
+        if ans is None:
+            return {"available": False}
+        q = questions_map.get(ans.get("question_id", ""), {})
+        fb = ans.get("feedback") or {}
+        stage: Dict[str, Any] = {
+            "available": True,
+            "question_text": q.get("text", ""),
+            "answer_text": ans.get("transcript") or ans.get("code_submitted") or "",
+            "final_score": ans.get("score"),
+            "grade": fb.get("grade"),
+            "covered_concepts": fb.get("covered_concepts") or fb.get("what_was_correct") or [],
+            "missing_concepts": fb.get("missing_concepts") or fb.get("what_was_incomplete") or [],
+            "incorrect_claims": fb.get("incorrect_claims") or fb.get("what_was_incorrect") or [],
+        }
+        if q.get("type") == "code":
+            stage["tests_passed"] = fb.get("tests_passed")
+            stage["tests_total"] = fb.get("tests_total")
+            stage["execution_status"] = fb.get("status")
+        return stage
+
+    def _build_comprehensive_feedback_request(self, root_id: str) -> Optional[dict]:
+        """Assemble the `ComprehensiveFeedbackRequest` payload for the
+        3-stage (original, follow-up 1, follow-up 2) chain rooted at
+        `root_id`. Returns None if the chain isn't actually complete (defensive
+        -- the caller only invokes this once `consecutive_followups` has
+        reached 2, so this should always succeed in practice)."""
+        chain, questions_map = self._get_answer_chain(root_id)
+        if len(chain) < 3:
+            return None
+        root_q = questions_map.get(root_id, {})
+        credits = _compute_credits(self._state.get("answers", []), questions_map)
+        credit_entry = credits["per_question"].get(root_id, {})
+        return {
+            "question_type": "code" if root_q.get("type") == "code" else "verbal",
+            "topic": root_q.get("topic", "general"),
+            "difficulty": int(root_q.get("difficulty", 3) or 3),
+            "original": self._answer_to_stage_dict(chain[0], questions_map),
+            "followup_1": self._answer_to_stage_dict(chain[1], questions_map),
+            "followup_2": self._answer_to_stage_dict(chain[2], questions_map),
+            "credits_earned": float(credit_entry.get("credit", 0.0)),
+            # Only a real, already-present reference field is ever sent -- never
+            # fabricated here. No verified reference_code field exists in the
+            # current question bank, so it is left empty/untested by design.
+            "reference_answer": root_q.get("reference_answer", "") or "",
+            "reference_code": root_q.get("reference_code", "") or "",
+            "reference_code_is_tested": False,
+        }
+
+    async def _generate_comprehensive_feedback_background(self, root_id: str) -> None:
+        """Fire-and-forget: generate and persist the comprehensive feedback
+        report for `root_id`, once follow-up 2 has been finalized.
+
+        Non-blocking by design (scheduled via `asyncio.create_task` from
+        `handle_next_question`) so it never delays serving the candidate's
+        next question. Idempotent via `claim_comprehensive_feedback_slot`'s
+        DB-level unique constraint: a duplicate trigger (reconnect, replay)
+        simply finds the slot already claimed and returns without calling the
+        LLM again or overwriting an existing report.
+        """
+        from services.storage.database import claim_comprehensive_feedback_slot, save_comprehensive_feedback
+
+        session_id = self._state.get("id", "")
+        candidate_id = self._state.get("candidate_id", "")
+        try:
+            claimed = claim_comprehensive_feedback_slot(candidate_id, session_id, root_id)
+        except Exception:
+            claimed = None
+        if not claimed:
+            return  # Already generated or in progress for this (session, root) pair.
+
+        payload = self._build_comprehensive_feedback_request(root_id)
+        if payload is None:
+            try:
+                save_comprehensive_feedback(session_id, root_id, "failed", error_message="incomplete_answer_chain")
+            except Exception:
+                pass
+            self._mark_comprehensive_feedback_result(root_id, "failed", None)
+            return
+
+        result = None
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=COMPREHENSIVE_FEEDBACK_TIMEOUT_SEC) as client:
+                for ep in ("/api/qwen/comprehensive-feedback", "/comprehensive-feedback"):
+                    try:
+                        resp = await client.post(f"{QWEN_URL}{ep}", json=payload)
+                        if resp.status_code == 200:
+                            result = resp.json()
+                            break
+                    except Exception:
+                        continue
+        except Exception:
+            result = None
+
+        if not result:
+            # Microservice unreachable -- use the same deterministic, evidence-only
+            # fallback the microservice itself would use, never a blank/error report.
+            try:
+                from services.qwen.app import (
+                    ComprehensiveFeedbackRequest, _synthesize_structured_comprehensive_feedback,
+                )
+                req_model = ComprehensiveFeedbackRequest(**payload)
+                result = _synthesize_structured_comprehensive_feedback(req_model).model_dump()
+            except Exception as exc:
+                try:
+                    save_comprehensive_feedback(session_id, root_id, "failed", error_message=str(exc)[:300])
+                except Exception:
+                    pass
+                self._mark_comprehensive_feedback_result(root_id, "failed", None)
+                return
+
+        try:
+            save_comprehensive_feedback(session_id, root_id, "completed", report=result)
+        except Exception:
+            pass
+        self._mark_comprehensive_feedback_result(root_id, "completed", result)
+
+    def _mark_comprehensive_feedback_result(self, root_id: str, status: str, report: Optional[dict]) -> None:
+        """Record a terminal (completed/failed) outcome in memory for
+        `_check_and_deliver_comprehensive_feedback` to pick up and push once."""
+        self._state.setdefault("comprehensive_feedback", {})[root_id] = {"status": status, "report": report}
+        self._state.setdefault("comprehensive_feedback_undelivered", set()).add(root_id)
+
+    def _check_and_deliver_comprehensive_feedback(self) -> Optional[dict]:
+        """Called by the API layer after each turn to see whether a
+        background-generated comprehensive-feedback report just reached a
+        terminal state (completed or failed).
+
+        Returns `{"question_id": ..., "status": "completed"|"failed",
+        "report": {...}|None}` once per root question, then marks it
+        delivered so the same outcome is never pushed twice over the live
+        WebSocket (a reconnect still retrieves it via the persisted DB row
+        through the REST endpoint, not through this method)."""
+        undelivered = self._state.get("comprehensive_feedback_undelivered")
+        if not undelivered:
+            return None
+        root_id = undelivered.pop()
+        entry = self._state.get("comprehensive_feedback", {}).get(root_id)
+        if entry is None:
+            return None
+        return {"question_id": root_id, "status": entry["status"], "report": entry["report"]}
+
+    def _check_and_persist_new_milestones(self) -> List[dict]:
+        """Recompute derived milestones (`_compute_milestones`) over this session's
+        finalized answers-so-far and persist any that are newly true.
+
+        The DB write (via `create_milestone_event`) happens here, synchronously,
+        before this method returns -- so by the time the caller sends anything to
+        the client, the event is already durable. `milestones_achieved` is this
+        process's in-memory cache to avoid recomputing/re-querying every single
+        turn; the DB's UNIQUE(session_id, milestone_key) constraint is the actual
+        idempotency guarantee (it holds even if this in-memory set is ever wrong or
+        lost, e.g. across a backend restart -- a later duplicate create is still a
+        no-op, it just wouldn't be re-reported to a client in that process).
+
+        Returns:
+            List[dict]: Newly-created event rows this call actually persisted
+                (empty if nothing newly qualified, or if there's no candidate_id to
+                persist against).
+        """
+        cid = str(self._state.get("candidate_id", ""))
+        sid = str(self._state.get("id", ""))
+        if not cid:
+            return []
+
+        questions_map = {q["id"]: q for q in self._state.get("questions", [])}
+        for q in self._question_queue:
+            questions_map.setdefault(q["id"], q)
+
+        q_like = [
+            {"score": float(ans.get("score", 0.0)), "difficulty": questions_map.get(ans.get("question_id", ""), {}).get("difficulty")}
+            for ans in self._state.get("answers", [])
+            if not ans.get("baseline_phase", False)
+        ]
+        milestones = _compute_milestones(q_like)
+        achieved: set = self._state.setdefault("milestones_achieved", set())
+
+        new_events = []
+        for key, value in milestones.items():
+            if value is not True or key in achieved:
+                continue
+            try:
+                from services.storage.database import create_milestone_event
+                event = create_milestone_event(cid, sid, key)
+            except Exception:
+                continue
+            achieved.add(key)
+            if event.get("is_new"):
+                new_events.append(event)
+        return new_events
 
     async def _finalize_session(self) -> dict:
         """Finalize session and return the full report. Idempotent via _cached_report."""
@@ -2072,6 +3036,11 @@ class InterviewOrchestrator:
             if qid:
                 self._in_retry_turn[qid] = False
 
+        # The last question's best attempt (if any) is now committed above -- check
+        # once more for any milestone that only became true on this final answer,
+        # same finalization point used by handle_next_question mid-session.
+        new_milestone_events = self._check_and_persist_new_milestones()
+
         self._state["status"] = "completed"
         self._state["ended_at"] = datetime.now(UTC).isoformat()
         scores = self._state.get("scores", [])
@@ -2080,6 +3049,7 @@ class InterviewOrchestrator:
         self._state["raw_technical_score"] = round(sum(raw_scores) / max(len(raw_scores), 1), 3)
 
         report = self._generate_report()
+        report["new_milestone_events"] = new_milestone_events
         self._state["report_id"] = report["id"]
         self._cached_report = report
 
@@ -2136,6 +3106,9 @@ class InterviewOrchestrator:
         # Include follow-up questions injected into queue (not in initial questions list)
         for q in self._question_queue:
             questions_map.setdefault(q["id"], q)
+
+        credits = _compute_credits(answers, questions_map)
+        credit_by_qid = credits["per_question"]
 
         for ans in answers:
             fb = ans.get("feedback") or {}
@@ -2222,6 +3195,15 @@ class InterviewOrchestrator:
                 "communication_tips": fb.get("communication_tips") or [],
                 "trend": fb.get("trend") or "stable",
                 "trend_note": fb.get("trend_note") or "",
+                "stars": _compute_stars(score, qtype == "code", fb.get("tests_passed"), fb.get("tests_total")),
+                # Credit is attributed to the root question only (None on a
+                # follow-up row) -- see _compute_credits for the chain logic.
+                "credits": credit_by_qid.get(qid, {}).get("credit") if qid in credit_by_qid else None,
+                "baseline_phase": ans.get("baseline_phase", False),
+                "hint_used": bool(ans.get("hint_given")),
+                # Rubric's reference answer (already used by the evaluator itself for
+                # scoring), for the report's side-by-side candidate-vs-reference view.
+                "reference_answer": q.get("reference_answer") or "",
             })
 
         missing_counts = Counter(all_missing)
@@ -2260,6 +3242,25 @@ class InterviewOrchestrator:
         elif trend_history.count("declining") > trend_history.count("improving"):
             trend_summary = "declining"
 
+        # Real score change vs. this candidate's most recent OTHER scored
+        # session (for the report hero's "vs last session" chip) -- None
+        # (never a fabricated 0) when this is their first scored session.
+        previous_session_score = None
+        score_delta_vs_previous = None
+        try:
+            from services.storage.database import list_sessions as _list_sessions
+            cid = self._state.get("candidate_id")
+            sid = self._state.get("id")
+            prior = [
+                s for s in _list_sessions(limit=500)
+                if s.get("candidate_id") == cid and s.get("id") != sid and s.get("overall_score") is not None
+            ]
+            if prior:  # list_sessions is already ordered most-recent created_at first
+                previous_session_score = float(prior[0]["overall_score"])
+                score_delta_vs_previous = round(round(overall, 3) - previous_session_score, 3)
+        except Exception:
+            pass
+
         report_id = str(uuid.uuid4())
         return {
             "id": report_id,
@@ -2283,6 +3284,15 @@ class InterviewOrchestrator:
             "all_concepts": all_concepts,
             "recommendations": _make_recommendations(missing_counts),
             "trend_summary": trend_summary,
+            "previous_session_score": previous_session_score,
+            "score_delta_vs_previous": score_delta_vs_previous,
+            "milestones": _compute_milestones([r for r in q_results if not r.get("baseline_phase")]),
+            # Finalized credit allocation (fixed 5/3/1.5/0 scale) -- actual earned
+            # and max-possible-at-first-attempt are reported as two SEPARATE
+            # numbers and must never be combined into a third "difference" value.
+            "credits_earned": credits["total_earned_credits"],
+            "max_possible_first_attempt_credits": credits["max_possible_first_attempt_credits"],
+            "credits_detail": credit_by_qid,
             "component_breakdown": {
                 "technical_score": round(raw_technical, 3),
                 "concept_score": avg_concept,

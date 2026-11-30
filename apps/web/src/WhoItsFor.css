@@ -1,0 +1,54 @@
+.audience-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.audience-card {
+  padding: 22px;
+}
+
+.audience-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 35% 30%, var(--accent-glow), var(--surface-2) 70%);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px var(--border), 0 0 20px var(--accent-glow);
+  margin-bottom: 14px;
+  transition: transform .2s ease, box-shadow .2s ease;
+}
+.audience-card:hover .audience-icon {
+  transform: translateY(-2px) scale(1.05);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 28px var(--accent-glow);
+}
+
+.audience-card h3 {
+  font-size: 16px;
+  margin-bottom: 8px;
+}
+
+.audience-card p {
+  font-size: 13.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+  margin: 0;
+}
+
+.audience-cta {
+  padding: 22px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .audience-grid { grid-template-columns: 1fr; }
+  .audience-cta { flex-direction: column; align-items: flex-start; }
+}

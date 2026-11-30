@@ -73,6 +73,21 @@
   flex-shrink: 0;
 }
 
+.fc-glance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 13px;
+}
+.fc-glance-item { display: inline-flex; align-items: center; gap: 5px; }
+.fc-glance-good { color: var(--success); }
+.fc-glance-bad { color: var(--danger); }
+
 .fc-trend-chip {
   display: inline-flex;
   align-items: center;
@@ -396,3 +411,9 @@
   color: var(--text-3);
   flex: 1;
 }
+
+/* Test case summary (Part 4.3: animated, clearly colored results) */
+.fc-test-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fc-test-icon-pass { color: var(--success); }
+.fc-test-icon-fail { color: var(--danger); }
+.fc-test-meter { flex: 1; min-width: 100px; max-width: 220px; }

@@ -1,4 +1,12 @@
 import { useRef, useEffect, useState } from "react";
+import { api } from "./api";
+
+// Phase 6: live syntax diagnostics are advisory-only and fully isolated from the
+// authoritative submission pipeline -- see apps/backend's /api/diagnose_code and
+// agents/coding_executor/coding_executor.py's diagnose_syntax. Debounced so we don't
+// fire a Docker-backed check on every keystroke.
+const DIAGNOSTICS_DEBOUNCE_MS = 700;
+const DIAGNOSTICS_OWNER = "prepaired-diagnostics";
 
 // Dynamic import of Monaco from CDN (loaded in index.html)
 const STARTER_C = `#include <stdio.h>
@@ -10,12 +18,54 @@ int main() {
 }
 `;
 
-export default function MonacoEditor({ value, onChange, readOnly = false, height = "100%" }) {
+export default function MonacoEditor({ value, onChange, readOnly = false, height = "100%", sessionId = "", diagnosticsEnabled = true }) {
   const containerRef = useRef(null);
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const [isMonacoReady, setIsMonacoReady] = useState(Boolean(window.monaco));
   const [useFallback, setUseFallback] = useState(false);
+  const diagnosticsTimerRef = useRef(null);
+  const diagnosticsSeqRef = useRef(0);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
+  const scheduleDiagnostics = (code) => {
+    if (!diagnosticsEnabled) return;
+    if (diagnosticsTimerRef.current) clearTimeout(diagnosticsTimerRef.current);
+    const seq = ++diagnosticsSeqRef.current;
+    diagnosticsTimerRef.current = setTimeout(async () => {
+      const editor = editorRef.current;
+      const monacoApi = monacoRef.current;
+      if (!editor || !monacoApi) return;
+      if (!code || !code.trim()) {
+        monacoApi.editor.setModelMarkers(editor.getModel(), DIAGNOSTICS_OWNER, []);
+        return;
+      }
+      try {
+        const result = await api.diagnoseCode(code, sessionIdRef.current);
+        // A newer keystroke scheduled another request while this one was in
+        // flight -- its result (once it lands) is authoritative, not this one.
+        if (seq !== diagnosticsSeqRef.current) return;
+        const model = editor.getModel();
+        if (!model) return;
+        const diags = Array.isArray(result?.diagnostics) ? result.diagnostics : [];
+        const markers = diags.map((d) => ({
+          severity: d.severity === "error" ? monacoApi.MarkerSeverity.Error
+            : d.severity === "warning" ? monacoApi.MarkerSeverity.Warning
+            : monacoApi.MarkerSeverity.Info,
+          startLineNumber: d.line, endLineNumber: d.line,
+          startColumn: d.column, endColumn: d.column + 1,
+          message: d.message,
+          source: "gcc",
+        }));
+        monacoApi.editor.setModelMarkers(model, DIAGNOSTICS_OWNER, markers);
+      } catch {
+        // Advisory only -- a failed/rate-limited diagnostic request must never
+        // disrupt typing or be shown as an editor error. Leave existing markers
+        // as-is rather than clearing them on a transient failure.
+      }
+    }, DIAGNOSTICS_DEBOUNCE_MS);
+  };
 
   useEffect(() => {
     let timer = null;
@@ -64,24 +114,24 @@ export default function MonacoEditor({ value, onChange, readOnly = false, height
         base: "vs-dark",
         inherit: true,
         rules: [
-          { token: "keyword", foreground: "4f7eff", fontStyle: "bold" },
+          { token: "keyword", foreground: "f59e0b", fontStyle: "bold" },
           { token: "type", foreground: "00e5c8" },
-          { token: "comment", foreground: "555d78", fontStyle: "italic" },
+          { token: "comment", foreground: "7a7d82", fontStyle: "italic" },
           { token: "string", foreground: "36d98f" },
           { token: "number", foreground: "ffb84f" },
-          { token: "delimiter", foreground: "8890a8" },
+          { token: "delimiter", foreground: "a5a5a5" },
         ],
         colors: {
-          "editor.background": "#0d0f17",
-          "editor.foreground": "#e8eaf2",
-          "editor.lineHighlightBackground": "#161922",
-          "editorLineNumber.foreground": "#3a4060",
-          "editorLineNumber.activeForeground": "#8890a8",
-          "editor.selectionBackground": "#4f7eff33",
-          "editor.inactiveSelectionBackground": "#4f7eff1a",
-          "editorCursor.foreground": "#4f7eff",
-          "editorIndentGuide.background": "#1c2030",
-          "editorIndentGuide.activeBackground": "#242840",
+          "editor.background": "#16181b",
+          "editor.foreground": "#f5f3ef",
+          "editor.lineHighlightBackground": "#1b1d20",
+          "editorLineNumber.foreground": "#44474b",
+          "editorLineNumber.activeForeground": "#a5a5a5",
+          "editor.selectionBackground": "#f59e0b33",
+          "editor.inactiveSelectionBackground": "#f59e0b1a",
+          "editorCursor.foreground": "#f59e0b",
+          "editorIndentGuide.background": "#202225",
+          "editorIndentGuide.activeBackground": "#252629",
         },
       });
 
@@ -90,7 +140,9 @@ export default function MonacoEditor({ value, onChange, readOnly = false, height
       );
 
       editor.onDidChangeModelContent(() => {
-        onChange?.(editor.getValue());
+        const code = editor.getValue();
+        onChange?.(code);
+        scheduleDiagnostics(code);
       });
 
       editorRef.current = editor;
@@ -120,6 +172,7 @@ export default function MonacoEditor({ value, onChange, readOnly = false, height
     return () => {
       if (interval) clearInterval(interval);
       if (timer) clearTimeout(timer);
+      if (diagnosticsTimerRef.current) clearTimeout(diagnosticsTimerRef.current);
       editorRef.current?.dispose();
     };
   }, []);
@@ -135,12 +188,19 @@ export default function MonacoEditor({ value, onChange, readOnly = false, height
     return () => observer.disconnect();
   }, []);
 
-  // Sync external value changes (e.g. question template)
+  // Sync external value changes (e.g. question template). A new question's starter
+  // code has nothing to do with the previous question's diagnostics, so invalidate
+  // any in-flight request and clear markers rather than leaving stale ones visible.
   useEffect(() => {
     if (editorRef.current && value !== undefined) {
       const current = editorRef.current.getValue();
       if (current !== value) {
         editorRef.current.setValue(value);
+        diagnosticsSeqRef.current++;
+        if (diagnosticsTimerRef.current) clearTimeout(diagnosticsTimerRef.current);
+        if (monacoRef.current) {
+          monacoRef.current.editor.setModelMarkers(editorRef.current.getModel(), DIAGNOSTICS_OWNER, []);
+        }
       }
     }
   }, [value]);

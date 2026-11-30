@@ -1,7 +1,9 @@
-import { useContext } from "react";
+import { useContext, useEffect, useState } from "react";
 import { SessionContext, ThemeContext } from "./contexts";
 import { Icon } from "./ui";
 import "./shell.css";
+
+const SIDEBAR_COLLAPSED_KEY = "prepaired.sidebarCollapsed";
 
 const NAV = [
   { id: "dashboard", label: "Dashboard", icon: "home" },
@@ -9,6 +11,11 @@ const NAV = [
   { id: "weakness", label: "Weakness Map", icon: "target" },
   { id: "analytics", label: "Progress", icon: "chart" },
   { id: "bookmarks", label: "Bookmarks", icon: "bookmark" },
+];
+
+const RESOURCE_NAV = [
+  { id: "who-its-for", label: "Who it's for", icon: "user" },
+  { id: "faq", label: "FAQ", icon: "info" },
 ];
 
 function initials(name = "") {
@@ -37,39 +44,70 @@ function ThemeButton() {
  */
 export default function Shell({ page, navigate, title, subtitle, actions, children }) {
   const { candidate, signOut } = useContext(SessionContext);
-  const items = candidate?.is_admin ? [...NAV, { id: "admin", label: "Admin", icon: "user" }] : NAV;
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1"; } catch { return false; }
+  });
+
+  useEffect(() => {
+    try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0"); } catch { /* ignore */ }
+  }, [collapsed]);
+
+  const renderNavItem = (it) => (
+    <button
+      key={it.id}
+      type="button"
+      className="nav-item"
+      aria-current={page === it.id ? "page" : undefined}
+      aria-label={collapsed ? it.label : undefined}
+      title={collapsed ? it.label : undefined}
+      onClick={() => navigate(it.id)}
+    >
+      <Icon name={it.icon} size={18} />
+      {!collapsed && <span>{it.label}</span>}
+    </button>
+  );
 
   return (
     <div className="shell page">
-      <nav className="side-nav" aria-label="Main navigation">
+      <nav className={`side-nav${collapsed ? " collapsed" : ""}`} aria-label="Main navigation">
+        <button
+          type="button"
+          className="sidebar-toggle"
+          onClick={() => setCollapsed((c) => !c)}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        >
+          <span className={`toggle-arrow${collapsed ? "" : " is-open"}`}><Icon name="arrow" size={13} /></span>
+        </button>
         <div className="side-brand brand-identity">
           <span className="brand-mark" aria-hidden="true"><span className="brand-mark-core" /></span>
-          <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>
+          {!collapsed && <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>}
         </div>
-        <div className="nav-label">Workspace</div>
-        {items.map((it) => (
-          <button
-            key={it.id}
-            type="button"
-            className="nav-item"
-            aria-current={page === it.id ? "page" : undefined}
-            onClick={() => navigate(it.id)}
-          >
-            <Icon name={it.icon} size={18} />
-            <span>{it.label}</span>
-          </button>
-        ))}
+        {!collapsed && <div className="nav-label">Workspace</div>}
+        {NAV.map(renderNavItem)}
+        {!collapsed && <div className="nav-label">Resources</div>}
+        {RESOURCE_NAV.map(renderNavItem)}
+        {candidate?.is_admin && (
+          <>
+            {!collapsed && <div className="nav-label">Admin</div>}
+            {renderNavItem({ id: "admin", label: "Admin", icon: "user" })}
+          </>
+        )}
         <div className="nav-spacer" />
         <div className="side-user">
           <span className="avatar" aria-hidden="true">{initials(candidate?.name)}</span>
-          <div className="side-user-meta">
-            <div className="side-user-name">{candidate?.name?.trim() || "Candidate"}</div>
-            <div className="side-user-sub">{candidate?.email || candidate?.college || ""}</div>
-          </div>
-          <ThemeButton />
-          <button type="button" className="icon-btn" onClick={signOut} aria-label="Sign out" title="Sign out">
-            <Icon name="logout" size={16} />
-          </button>
+          {!collapsed && (
+            <>
+              <div className="side-user-meta">
+                <div className="side-user-name">{candidate?.name?.trim() || "Candidate"}</div>
+                <div className="side-user-sub">{candidate?.email || candidate?.college || ""}</div>
+              </div>
+              <ThemeButton />
+              <button type="button" className="icon-btn" onClick={signOut} aria-label="Sign out" title="Sign out">
+                <Icon name="logout" size={16} />
+              </button>
+            </>
+          )}
         </div>
       </nav>
 

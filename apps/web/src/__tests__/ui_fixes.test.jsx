@@ -19,6 +19,7 @@ vi.mock("../api", () => ({
     getSessionDetail: vi.fn(),
     runCode: vi.fn(),
     transcribe: vi.fn(),
+    reportPdfUrl: vi.fn((id) => `http://x/api/sessions/${id}/report/pdf`),
   },
 }));
 

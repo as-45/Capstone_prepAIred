@@ -12,6 +12,7 @@ Requires: fastapi, uvicorn, python-multipart
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import os
@@ -25,6 +26,7 @@ import threading
 import time
 import uuid
 _PROCESS_START = time.perf_counter()
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, date
 from pathlib import Path
@@ -64,6 +66,13 @@ try:
 except ImportError:
     InterviewOrchestrator = None
     _INTERVIEW_ORCHESTRATOR_READY = False
+
+try:
+    from agents.question_selector import topic_router as _topic_router
+    _TOPIC_ROUTER_READY = True
+except ImportError:
+    _topic_router = None
+    _TOPIC_ROUTER_READY = False
 
 try:
     from agents.orchestrator.feedback_agent import FEEDBACK_AGENT
@@ -401,6 +410,60 @@ CANDIDATES: Dict[str, dict] = {}
 SESSIONS: Dict[str, dict] = {}
 REPORTS: Dict[str, dict] = {}
 
+# ── C execution cache ─────────────────────────────────────────────────────
+# Bounded, TTL'd, in-process cache of Docker sandbox results, keyed on
+# session+question+exact-source+test-suite-version so a question-bank edit or a
+# different submission always misses. Never caches infra failures ("sandbox_error",
+# "policy_blocked") -- those must always re-execute on retry. Cache hits still flow
+# through the full handle_code_submission path (attempt recording, scoring,
+# finalization-eligibility); only the Docker call itself is skipped.
+_EXEC_CACHE_MAX_SIZE = 256
+_EXEC_CACHE_TTL_SEC = 600.0
+_EXEC_CACHE: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
+_EXEC_CACHE_LOCK = threading.Lock()
+_EXEC_CACHE_CACHEABLE_STATUSES = {
+    "accepted", "wrong_answer", "compilation_error", "timeout", "memory_limit", "runtime_error",
+}
+
+
+def _test_suite_version(test_cases: list) -> str:
+    """Hash of a question's test cases, so editing the question bank invalidates
+    any cached result for that question without needing an explicit cache-clear."""
+    try:
+        blob = json.dumps(test_cases, sort_keys=True, default=str)
+    except Exception:
+        blob = str(test_cases)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _exec_cache_key(session_id: str, question_id: str, code: str, test_cases: list) -> str:
+    code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    return f"{session_id}:{question_id}:{code_hash}:{_test_suite_version(test_cases)}"
+
+
+def _exec_cache_get(key: str) -> Optional[dict]:
+    with _EXEC_CACHE_LOCK:
+        entry = _EXEC_CACHE.get(key)
+        if entry is None:
+            return None
+        ts, result = entry
+        if time.time() - ts > _EXEC_CACHE_TTL_SEC:
+            del _EXEC_CACHE[key]
+            return None
+        _EXEC_CACHE.move_to_end(key)  # LRU touch
+        return result
+
+
+def _exec_cache_put(key: str, result: dict) -> None:
+    status = str(result.get("status", "")).lower()
+    if status not in _EXEC_CACHE_CACHEABLE_STATUSES:
+        return
+    with _EXEC_CACHE_LOCK:
+        _EXEC_CACHE[key] = (time.time(), result)
+        _EXEC_CACHE.move_to_end(key)
+        while len(_EXEC_CACHE) > _EXEC_CACHE_MAX_SIZE:
+            _EXEC_CACHE.popitem(last=False)  # evict oldest
+
 
 # ── Pydantic models ──────────────────────────────────────────────────────
 class LoginRequest(BaseModel):
@@ -423,6 +486,8 @@ class CreateSessionRequest(BaseModel):
     interview_mode: str = "demo_rl"  # demo_rl | standard
     baseline_questions: int = 2
     focus_question_ids: List[str] = []  # optional: pin these question ids at the front of a practice session
+    coding_target: Optional[int] = None  # optional: minimum coding questions for this session (None = no quota)
+    allow_topic_backfill: bool = True  # whether running out of questions in c_topics/dsa_topics may cross into other topics
 
 
 class RunCodeRequest(BaseModel):
@@ -655,9 +720,29 @@ def select_questions(
     difficulty: int = 2,
     exclude_ids: Optional[set] = None,
     candidate_state: Optional[dict] = None,
+    coding_target: Optional[int] = None,
+    allow_topic_backfill: bool = True,
 ) -> list:
     """
     Personalized question selection with 3-level duplicate prevention and baseline Easy/Easy-Medium start.
+
+    Difficulty is always chosen first (via `difficulty`/the per-pick diff_penalty below);
+    `coding_target`/`allow_topic_backfill` only ever influence *which type bucket* a pick is
+    drawn from, never the target difficulty itself.
+
+    Args:
+        coding_target (Optional[int]): Minimum number of coding ("code"-type) questions
+            this batch should contain, or None for the selector's normal unconstrained
+            verbal/code alternation (unchanged default behavior). When the number of
+            slots still to fill equals the number of coding picks still owed, the picker
+            is forced into the "code" bucket for that slot (generalized "last eligible
+            coding opportunity" -- this is also what fires on the literal last slot).
+            Never forces a different difficulty, and if no eligible coding question
+            exists when forced, the quota is simply left unmet (logged, not raised).
+        allow_topic_backfill (bool): Whether exhausting `c_topics`/`dsa_topics` may fall
+            back to the broader question bank (default True, the pre-existing behavior).
+            When False, running out of eligible questions in the requested topics means
+            returning fewer than `num` questions rather than silently crossing topics.
     """
     seen_ids = set(exclude_ids or [])
     seen_texts = set()
@@ -695,6 +780,15 @@ def select_questions(
     weaknesses = set(candidate_state.get("weaknesses", [])) if candidate_state else set()
     strengths = set(candidate_state.get("strengths", [])) if candidate_state else set()
 
+    # Phase 2 (topic-aware routing / evidence-based recovery): read-only, optional
+    # keys the orchestrator may have populated on `candidate_state` (see
+    # InterviewOrchestrator._init_topic_evidence / _record_concept_evidence).
+    # Absent for every pre-Phase-2 caller/test -> concept_bonus below is always
+    # 0.0 and behavior is unchanged; this never adds a required parameter.
+    topic_concept_evidence = (candidate_state or {}).get("topic_concept_evidence") or {}
+    recovery_target_concept = (candidate_state or {}).get("recovery_target_concept")
+    asked_concepts_this_session = set((candidate_state or {}).get("asked_concepts_this_session") or [])
+
     type_buckets = {"verbal": [], "code": []}
     for q in unique_pool:
         qtype = "code" if q.get("type") == "code" else "verbal"
@@ -706,12 +800,24 @@ def select_questions(
     topic_counts: Dict[str, int] = {}
     result: List[dict] = []
     next_type = "verbal"
+    coding_picked = 0
 
     while len(result) < num and (type_buckets["verbal"] or type_buckets["code"]):
         # First question MUST be Easy / Easy-Medium (difficulty <= 2)
         target_diff = 2 if len(result) == 0 else difficulty
 
         preferred = next_type if type_buckets[next_type] else ("code" if type_buckets["code"] else "verbal")
+
+        # Coding quota: never changes target_diff above, only which type bucket this
+        # slot draws from. Fires once the remaining slots are exactly (or fewer than)
+        # the remaining coding requirement -- i.e. skipping "code" again would make the
+        # quota impossible to meet, which is also exactly true on the literal last slot.
+        if coding_target is not None:
+            remaining_slots = num - len(result)
+            remaining_coding_needed = max(0, int(coding_target) - coding_picked)
+            if remaining_coding_needed > 0 and remaining_slots <= remaining_coding_needed and type_buckets["code"]:
+                preferred = "code"
+
         candidates = type_buckets[preferred]
         if not candidates:
             # Fall back to other bucket
@@ -752,7 +858,19 @@ def select_questions(
             elif topic in strengths and target_diff >= 4:
                 adaptation_bonus -= 0.30  # prioritize advanced depth probe
 
-            score = diff_penalty + diversity_penalty + adaptation_bonus
+            concept_bonus = 0.0
+            if _TOPIC_ROUTER_READY and _topic_router is not None:
+                try:
+                    concept_bonus = _topic_router.concept_priority_bonus(
+                        q,
+                        topic_evidence=topic_concept_evidence.get(topic),
+                        recovery_target_concept=recovery_target_concept,
+                        asked_concepts_this_session=asked_concepts_this_session,
+                    )
+                except Exception:
+                    concept_bonus = 0.0
+
+            score = diff_penalty + diversity_penalty + adaptation_bonus + concept_bonus
             if best_score is None or score < best_score:
                 best_score = score
                 pick_idx = i
@@ -765,10 +883,18 @@ def select_questions(
         result.append(q)
         topic = q.get("topic", "")
         topic_counts[topic] = topic_counts.get(topic, 0) + 1
+        if preferred == "code":
+            coding_picked += 1
         next_type = "code" if preferred == "verbal" else "verbal"
 
+    if coding_target is not None and coding_picked < int(coding_target):
+        print(f"[INFO] select_questions: coding_target={coding_target} not met "
+              f"(picked {coding_picked}) -- no eligible unseen coding question left "
+              f"at the requested difficulty/topics.")
+
     # If selected topics had fewer than requested questions, backfill from the broader question bank
-    if len(result) < num:
+    if len(result) < num and allow_topic_backfill:
+        backfilled = 0
         for bank_topic, bank_qs in QUESTION_BANK.items():
             for q in bank_qs:
                 qid = str(q.get("id", ""))
@@ -780,10 +906,19 @@ def select_questions(
                 seen_texts.add(norm_text)
                 seen_ids.add(qid)
                 result.append(q)
+                backfilled += 1
+                if q.get("type") == "code":
+                    coding_picked += 1
                 if len(result) >= num:
                     break
             if len(result) >= num:
                 break
+        if backfilled:
+            print(f"[INFO] select_questions: topic backfill added {backfilled} question(s) "
+                  f"outside the requested topics (allow_topic_backfill=True).")
+    elif len(result) < num and not allow_topic_backfill:
+        print(f"[INFO] select_questions: only {len(result)}/{num} questions available in the "
+              f"requested topics and allow_topic_backfill=False -- not crossing into other topics.")
 
     return result[:num]
 
@@ -938,9 +1073,13 @@ def _with_focus_questions(base_select, focus_ids: List[str]):
     """
     state = {"used": False}
 
-    def _select(c_topics, dsa_topics, num, difficulty=2, exclude_ids=None, candidate_state=None):
-        """Delegate to `base_select`, then pin `focus_ids` to the front of the result on the first (unexcluded) call only."""
-        base = base_select(c_topics, dsa_topics, num, difficulty, exclude_ids=exclude_ids, candidate_state=candidate_state)
+    def _select(c_topics, dsa_topics, num, difficulty=2, exclude_ids=None, candidate_state=None, **kwargs):
+        """Delegate to `base_select`, then pin `focus_ids` to the front of the result on the first (unexcluded) call only.
+
+        `**kwargs` (coding_target/allow_topic_backfill) are forwarded unchanged so quota
+        tracking isn't silently disabled just because focus questions are also in play.
+        """
+        base = base_select(c_topics, dsa_topics, num, difficulty, exclude_ids=exclude_ids, candidate_state=candidate_state, **kwargs)
         if state["used"] or exclude_ids is not None:
             return base
         state["used"] = True
@@ -1091,6 +1230,8 @@ async def create_session(req: CreateSessionRequest):
         "interview_mode": req.interview_mode,
         "baseline_questions": getattr(req, "baseline_questions", None),
         "defer_rl": True,
+        "coding_target": req.coding_target,
+        "allow_topic_backfill": req.allow_topic_backfill,
     }
 
     select_fn = select_questions
@@ -1180,6 +1321,65 @@ async def end_session(session_id: str):
     report = await obj.end()
     REPORTS[report["id"]] = report
     return {"report_id": report["id"]}
+
+
+@app.get("/api/sessions/{session_id}/milestones")
+async def get_session_milestones(session_id: str):
+    """All milestone events persisted for this session, oldest first.
+
+    Lets a reconnecting client re-fetch events it may have missed over the WS
+    (including ones already acknowledged, so the client can also confirm a
+    previously-sent acknowledgement actually stuck before deciding whether to show
+    a celebration again)."""
+    from services.storage.database import get_milestone_events
+    try:
+        return {"events": get_milestone_events(session_id)}
+    except Exception as exc:
+        raise HTTPException(500, f"Could not load milestone events: {exc}")
+
+
+@app.post("/api/sessions/{session_id}/milestones/{event_id}/ack")
+async def acknowledge_session_milestone(session_id: str, event_id: str):
+    """Acknowledge a milestone event (dismiss its celebration). Idempotent: calling
+    this again for an already-acknowledged event just returns it unchanged."""
+    from services.storage.database import acknowledge_milestone_event
+    event = acknowledge_milestone_event(event_id)
+    if event is None:
+        raise HTTPException(404, "Milestone event not found")
+    if str(event.get("session_id")) != str(session_id):
+        raise HTTPException(404, "Milestone event not found for this session")
+    return event
+
+
+@app.get("/api/sessions/{session_id}/comprehensive-feedback")
+async def list_session_comprehensive_feedback(session_id: str):
+    """All comprehensive-feedback reports generated so far for this session,
+    keyed by root question id.
+
+    Lets a reconnecting/refreshing client retrieve a report that finished
+    generating in the background while it was disconnected (see
+    InterviewOrchestrator._generate_comprehensive_feedback_background) without
+    waiting on the live WebSocket's one-time `comprehensive_feedback` push."""
+    from services.storage.database import list_comprehensive_feedback_for_session
+    try:
+        rows = list_comprehensive_feedback_for_session(session_id)
+    except Exception as exc:
+        raise HTTPException(500, f"Could not load comprehensive feedback: {exc}")
+    return {"reports": rows}
+
+
+@app.get("/api/sessions/{session_id}/comprehensive-feedback/{question_id}")
+async def get_session_comprehensive_feedback(session_id: str, question_id: str):
+    """One root question's comprehensive-feedback status/report, for polling
+    while generation is still in progress (status: generating/completed/failed)."""
+    from services.storage.database import get_comprehensive_feedback
+    try:
+        row = get_comprehensive_feedback(session_id, question_id)
+    except Exception as exc:
+        raise HTTPException(500, f"Could not load comprehensive feedback: {exc}")
+    if row is None:
+        return {"status": "not_required", "report": None}
+    return row
 
 
 @app.get("/api/reports/{session_id}")
@@ -1444,17 +1644,70 @@ def _resolve_active_test_cases(sess, question_id: str = "") -> list:
 
 @app.post("/api/run_code")
 async def run_code(req: RunCodeRequest):
-    """Run C code in authoritative Docker sandbox."""
+    """Run C code in authoritative Docker sandbox.
+
+    Shares the same bounded execution cache as the WS `code_submission` path (keyed on
+    session+question+exact-source+test-suite-version), so the frontend's immediate-preview
+    call here and its follow-up `code_submission` WS message for the same click don't pay
+    for two separate Docker runs of identical code.
+    """
     from agents.coding_executor.coding_executor import evaluate_c_submission
 
     test_cases = []
+    question_id = ""
     # If session and question are active, try to fetch question test cases
     if req.session_id and req.session_id in SESSIONS:
-        test_cases = _resolve_active_test_cases(SESSIONS[req.session_id])
+        sess = SESSIONS[req.session_id]
+        test_cases = _resolve_active_test_cases(sess)
+        if hasattr(sess, "_get_current_question"):
+            curr_q = sess._get_current_question(None)
+            if isinstance(curr_q, dict):
+                question_id = str(curr_q.get("id", ""))
 
-    result = evaluate_c_submission(req.code, test_cases=test_cases)
+    cache_key = _exec_cache_key(req.session_id, question_id, req.code, test_cases)
+    result = _exec_cache_get(cache_key)
+    if result is None:
+        result = evaluate_c_submission(req.code, test_cases=test_cases)
+        _exec_cache_put(cache_key, result)
     return result
 
+
+class DiagnoseCodeRequest(BaseModel):
+    code: str
+    session_id: str = ""
+
+
+# Phase 6: per-session rate limit for live diagnostics, independent of (defense in
+# depth alongside) the frontend's own ~600-800ms debounce -- protects the backend
+# even if a client's debounce is bypassed or buggy.
+_DIAGNOSE_RATE_LIMIT_SEC = 0.3
+_DIAGNOSE_LAST_CALL: Dict[str, float] = {}
+_DIAGNOSE_LOCK = threading.Lock()
+
+
+@app.post("/api/diagnose_code")
+async def diagnose_code(req: DiagnoseCodeRequest):
+    """Fast, execution-free C syntax check for live Monaco markers.
+
+    Advisory only: this never runs the submitted code, never touches test cases,
+    scores, attempts, or progression, and is completely separate from
+    `/api/run_code`/the `code_submission` WS path -- final submission always goes
+    through the full authoritative pipeline regardless of what this returns. Not
+    cached (every keystroke-pause is a different source string, so a cache here
+    would essentially never hit) and not routed through the execution cache used by
+    the real submission path, to keep the two completely isolated.
+    """
+    key = req.session_id or "anonymous"
+    now = time.time()
+    with _DIAGNOSE_LOCK:
+        last = _DIAGNOSE_LAST_CALL.get(key, 0.0)
+        if now - last < _DIAGNOSE_RATE_LIMIT_SEC:
+            raise HTTPException(429, "Too many diagnostic requests; slow down.")
+        _DIAGNOSE_LAST_CALL[key] = now
+
+    from agents.coding_executor.coding_executor import DockerCSandbox
+    sandbox = DockerCSandbox()
+    return await run_in_threadpool(sandbox.diagnose_syntax, req.code)
 
 
 # ── Admin routes ─────────────────────────────────────────────────────────
@@ -1620,7 +1873,7 @@ async def interview_ws(websocket: WebSocket, session_id: str):
     Client → Server messages:
         start           : begin session
         voice_answer    : { transcript, question_id, attempts? }
-        code_submission : { code, question_id, stdout, stderr, passed, tests_passed?, tests_total? }
+        code_submission : { code, question_id, client_submission_id?, stdout, stderr, passed, tests_passed?, tests_total? }
         next_question   : move to next question after feedback
         request_hint    : { question_id }
         skip_question   : { question_id }
@@ -1650,6 +1903,33 @@ async def interview_ws(websocket: WebSocket, session_id: str):
         except Exception:
             pass
 
+    async def send_milestones(events: list):
+        """Push any newly-persisted milestone events (see
+        InterviewOrchestrator._check_and_persist_new_milestones) -- the DB write
+        already happened before this is called, satisfying "event persisted before
+        celebration display". A client disconnect here just means the event is
+        delivered again on the next finalizing action or on reconnect-replay
+        (GET /api/sessions/{id}/milestones), never lost or re-created."""
+        for event in events or []:
+            await send("milestone", {
+                "id": event.get("id"),
+                "milestone_key": event.get("milestone_key"),
+                "created_at": event.get("created_at"),
+                "acknowledged_at": event.get("acknowledged_at"),
+            })
+
+    async def send_comprehensive_feedback_if_ready():
+        """Push a comprehensive-feedback report the moment the background
+        generation (InterviewOrchestrator._generate_comprehensive_feedback_background,
+        scheduled from handle_next_question on second-follow-up completion)
+        finishes. Non-blocking: this just checks an in-memory flag set by that
+        background task, never waits on it. A client that reconnects before
+        generation finishes retrieves the persisted result later via
+        GET /api/sessions/{session_id}/comprehensive-feedback instead."""
+        delivered = orch._check_and_deliver_comprehensive_feedback()
+        if delivered:
+            await send("comprehensive_feedback", delivered)
+
     async def dispatch_answer(result: dict):
         """Fan out an evaluated-answer result over the socket as feedback/hint/difficulty_update/session_end messages."""
         await send("feedback", result["feedback"])
@@ -1657,9 +1937,11 @@ async def interview_ws(websocket: WebSocket, session_id: str):
             await send("hint", {"text": result["hint"]})
         if result.get("difficulty_update"):
             await send("difficulty_update", result["difficulty_update"])
+        await send_comprehensive_feedback_if_ready()
         if result.get("next_action") == "session_end":
             report = await orch.end()
             REPORTS[report["id"]] = report
+            await send_milestones(report.get("new_milestone_events"))
             await send("session_end", {
                 "report_id": report["id"],
                 "overall_score": report.get("overall_score", 0.0),
@@ -1676,11 +1958,18 @@ async def interview_ws(websocket: WebSocket, session_id: str):
             mtype = msg.get("type")
             payload = msg.get("payload", {})
 
+            # Checked on every incoming message (cheap in-memory flag check) so a
+            # comprehensive-feedback report that finished generating in the
+            # background is delivered on whichever message the client happens to
+            # send next, not only right after the triggering answer.
+            await send_comprehensive_feedback_if_ready()
+
             if mtype == "start":
                 result = await orch.start()
                 if isinstance(result, dict) and result.get("type") == "session_end":
                     report = await orch.end()
                     REPORTS[report["id"]] = report
+                    await send_milestones(report.get("new_milestone_events"))
                     await send("session_end", {
                         "report_id": report["id"],
                         "overall_score": report.get("overall_score", 0.0),
@@ -1701,10 +1990,15 @@ async def interview_ws(websocket: WebSocket, session_id: str):
 
                 submitted_code = payload.get("code", "")
                 submitted_qid = payload.get("question_id", "")
+                client_submission_id = str(payload.get("client_submission_id", ""))
                 # Never trust client-supplied passed/tests_passed/tests_total: re-run
                 # the code server-side against the active question's real test cases.
                 test_cases = _resolve_active_test_cases(orch, submitted_qid)
-                sandbox_result = evaluate_c_submission(submitted_code, test_cases=test_cases)
+                cache_key = _exec_cache_key(session_id, submitted_qid, submitted_code, test_cases)
+                sandbox_result = _exec_cache_get(cache_key)
+                if sandbox_result is None:
+                    sandbox_result = evaluate_c_submission(submitted_code, test_cases=test_cases)
+                    _exec_cache_put(cache_key, sandbox_result)
                 result = await orch.handle_code_submission(
                     submitted_code,
                     submitted_qid,
@@ -1713,14 +2007,23 @@ async def interview_ws(websocket: WebSocket, session_id: str):
                     int(sandbox_result.get("tests_total", 0)),
                     "",
                     sandbox_result.get("compiler_output", ""),
+                    status=str(sandbox_result.get("status", "")),
+                    client_submission_id=client_submission_id,
+                    test_results=sandbox_result.get("test_results", []),
                 )
-                await dispatch_answer(result)
+                if result.get("type") == "error":
+                    await send("error", {"message": result.get("message", "Submission rejected")})
+                else:
+                    await dispatch_answer(result)
 
             elif mtype == "next_question":
                 res = await orch.handle_next_question()
+                await send_milestones(res.get("milestone_events"))
+                await send_comprehensive_feedback_if_ready()
                 if res.get("type") == "session_end":
                     report = await orch.end()
                     REPORTS[report["id"]] = report
+                    await send_milestones(report.get("new_milestone_events"))
                     await send("session_end", {
                         "report_id": report["id"],
                         "overall_score": report.get("overall_score", 0.0),
@@ -1750,6 +2053,7 @@ async def interview_ws(websocket: WebSocket, session_id: str):
                 if res.get("type") == "session_end":
                     report = await orch.end()
                     REPORTS[report["id"]] = report
+                    await send_milestones(report.get("new_milestone_events"))
                     await send("session_end", {
                         "report_id": report["id"],
                         "overall_score": report.get("overall_score", 0.0),
@@ -1760,6 +2064,7 @@ async def interview_ws(websocket: WebSocket, session_id: str):
             elif mtype == "end_session":
                 report = await orch.end()
                 REPORTS[report["id"]] = report
+                await send_milestones(report.get("new_milestone_events"))
                 await send("session_end", {
                     "report_id": report["id"],
                     "overall_score": report.get("overall_score", 0.0),

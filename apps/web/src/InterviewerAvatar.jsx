@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import "./InterviewerAvatar.css";
 import { questionProgressLabel } from "./questionProgress";
+import { formatDifficultyReason, ScoringStages } from "./ui";
+import avatarWaitingImg from "./assets/avatar-waiting.png";
 
 /**
  * InterviewerAvatar — unified top question card component for PrepAIred.
@@ -20,8 +22,10 @@ export default function InterviewerAvatar({
   session = null,
   baselineDone = true,
   stageHint = "",
+  lastDifficultyDecision = null,
   ttsActive = false,
   isThinking = false,
+  processingStage = null,
   onSkip,
   connected = true,
   onHint,
@@ -33,6 +37,8 @@ export default function InterviewerAvatar({
   // phases: idle -> intro -> done -> thinking
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [showPriorBest, setShowPriorBest] = useState(false);
+  const [hintCollapsed, setHintCollapsed] = useState(false);
+  useEffect(() => { if (hint) setHintCollapsed(false); }, [hint]);
   const animTimerRef = useRef(null);
   const prevIndexRef = useRef(null);
 
@@ -80,6 +86,13 @@ export default function InterviewerAvatar({
   useEffect(() => {
     return () => clearTimeout(animTimerRef.current);
   }, []);
+
+  // Only treat stageHint as "this is the RL decision's own text" when nothing
+  // else has overwritten it since -- otherwise fall back to the plain note box
+  // (e.g. a later "AI generated a follow-up question" message).
+  const rlBadge = (lastDifficultyDecision && stageHint && stageHint === lastDifficultyDecision.reason)
+    ? formatDifficultyReason(lastDifficultyDecision.action, lastDifficultyDecision.reason)
+    : null;
 
   const avatarSpeaking = isSpeaking || ttsActive;
   const orbs = avatarSpeaking ? 5 : isThinking ? 3 : 0;
@@ -138,6 +151,10 @@ export default function InterviewerAvatar({
           )}
         </div>
 
+        {phase === "done" && !isThinking && !avatarSpeaking && (
+          <img src={avatarWaitingImg} alt="" aria-hidden="true" className="avatar-waiting-illustration" />
+        )}
+
         {orbs > 0 && (
           <div className="sound-orbs">
             {Array.from({ length: orbs }).map((_, i) => (
@@ -194,8 +211,8 @@ export default function InterviewerAvatar({
                   alignItems: "center",
                   justifyContent: "space-between",
                   padding: "8px 12px",
-                  background: "rgba(0, 229, 200, 0.08)",
-                  border: "1px solid rgba(0, 229, 200, 0.3)",
+                  background: "var(--accent-2-glow)",
+                  border: "1px solid var(--accent-2)",
                   borderRadius: showPriorBest ? "8px 8px 0 0" : "8px",
                   color: "var(--accent-2)",
                   fontSize: "12px",
@@ -222,12 +239,12 @@ export default function InterviewerAvatar({
                   className="prior-best-expanded-panel"
                   style={{
                     padding: "10px 14px",
-                    background: "rgba(0, 229, 200, 0.04)",
-                    border: "1px solid rgba(0, 229, 200, 0.3)",
+                    background: "var(--accent-2-glow)",
+                    border: "1px solid var(--accent-2)",
                     borderTop: "none",
                     borderRadius: "0 0 8px 8px",
                     fontSize: "12px",
-                    color: "var(--text-1)",
+                    color: "var(--text)",
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
@@ -269,19 +286,34 @@ export default function InterviewerAvatar({
             </div>
           )}
 
-          {/* Stage Hint */}
-          {stageHint && (
+          {/* RL decision badge: what the PPO difficulty controller just decided, and why --
+              surfaces the real backend decision/reason instead of leaving it invisible. */}
+          {rlBadge ? (
+            <div key={lastDifficultyDecision.reason} className="rl-decision-badge fade-up" style={{
+              marginTop: 4, marginBottom: 10, padding: "7px 12px", borderRadius: 8, fontSize: 12,
+              background: "var(--bg-2)", color: "var(--text-2)",
+              borderLeft: `3px solid ${rlBadge.icon === "↑" ? "var(--success)" : rlBadge.icon === "↓" ? "var(--warn)" : "var(--accent)"}`,
+              display: "flex", alignItems: "baseline", gap: 6,
+            }}>
+              <span aria-hidden="true" style={{ fontSize: 14 }}>{rlBadge.icon}</span>
+              <strong style={{ color: "var(--text)" }}>{rlBadge.label}</strong>
+              {rlBadge.detail && <span>: {rlBadge.detail}</span>}
+            </div>
+          ) : stageHint && (
             <div style={{ marginTop: 4, marginBottom: 10, padding: "7px 12px", background: "var(--bg-2)", borderRadius: 8, fontSize: 12, color: "var(--text-2)", borderLeft: "3px solid var(--accent)" }}>
               {stageHint}
             </div>
           )}
 
-          {/* Evaluating State note */}
+          {/* Evaluating State note -- staged when we know which real step is
+              running, falling back to the plain note otherwise. */}
           {isThinking && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--warn)", fontStyle: "italic", fontSize: 13, marginBottom: 10 }}>
-              <span className="spinner" style={{ width: 13, height: 13, borderTopColor: "var(--warn)" }} />
-              <span>Analysing your response...</span>
-            </div>
+            processingStage ? <ScoringStages stage={processingStage} /> : (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--warn)", fontStyle: "italic", fontSize: 13, marginBottom: 10 }}>
+                <span className="spinner" style={{ width: 13, height: 13, borderTopColor: "var(--warn)" }} />
+                <span>Analysing your response...</span>
+              </div>
+            )
           )}
 
           {/* Actual Question text */}
@@ -336,10 +368,27 @@ export default function InterviewerAvatar({
           {hint && (
             <div
               className="constraints-box"
-              style={{ marginTop: 10, borderColor: "var(--accent-2)", background: "var(--accent-2-glow, rgba(0,229,200,0.08))" }}
+              style={{ marginTop: 10, borderColor: "var(--accent-2)", background: "var(--accent-2-glow, rgba(234,138,50,0.08))", padding: 0, overflow: "hidden" }}
             >
-              <span style={{ fontWeight: 600, fontSize: 12, color: "var(--accent-2)" }}>💡 Hint: </span>
-              {hint}
+              <button
+                type="button"
+                onClick={() => setHintCollapsed((c) => !c)}
+                aria-expanded={!hintCollapsed}
+                aria-controls="hint-panel-body"
+                style={{
+                  width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between",
+                  gap: 8, padding: "9px 12px", background: "transparent", border: "none", cursor: "pointer",
+                  fontFamily: "inherit", textAlign: "left",
+                }}
+              >
+                <span style={{ fontWeight: 600, fontSize: 12, color: "var(--accent-2)" }}>💡 Hint</span>
+                <span style={{ fontSize: 11, color: "var(--accent-2)" }}>{hintCollapsed ? "Show ▾" : "Hide ▴"}</span>
+              </button>
+              {!hintCollapsed && (
+                <div id="hint-panel-body" style={{ padding: "0 12px 12px", fontSize: 13, color: "var(--text)", lineHeight: 1.5 }}>
+                  {hint}
+                </div>
+              )}
             </div>
           )}
         </div>

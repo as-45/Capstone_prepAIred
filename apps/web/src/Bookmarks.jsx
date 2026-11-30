@@ -3,7 +3,8 @@ import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import { api } from "./api";
 import { startPractice } from "./practice";
-import { Badge, EmptyState, ErrorState, Icon, Skeleton, formatDate, useAsync } from "./ui";
+import { Badge, ErrorState, Icon, Skeleton, formatDate, useAsync } from "./ui";
+import bookmarkEmptyImg from "./assets/bookmark-empty.png";
 
 function NoteEditor({ bookmark, candidateId, onSaved }) {
   const [editing, setEditing] = useState(false);
@@ -97,6 +98,7 @@ export default function Bookmarks({ navigate }) {
       navigate={navigate}
       title="Bookmarks"
       subtitle="Questions you've flagged to revisit, with your own notes."
+      actions={<img src={bookmarkEmptyImg} alt="" className="page-header-deco" />}
     >
       {actionError && <div className="banner banner-danger" style={{ marginBottom: 12 }}>{actionError}</div>}
 
@@ -109,9 +111,11 @@ export default function Bookmarks({ navigate }) {
       {!loading && error && <ErrorState error={error} onRetry={reload} what="your bookmarks" />}
 
       {!loading && !error && bookmarks.length === 0 && (
-        <EmptyState icon="bookmark" title="No bookmarks yet">
-          Bookmark a question from your report or weakness map to revisit it here later.
-        </EmptyState>
+        <div className="empty">
+          <img src={bookmarkEmptyImg} alt="" width={120} height={76} style={{ objectFit: "contain", marginBottom: 2 }} />
+          <h4>No bookmarks yet</h4>
+          <p>Bookmark a question from your report or weakness map to revisit it here later.</p>
+        </div>
       )}
 
       {!loading && !error && bookmarks.length > 0 && (

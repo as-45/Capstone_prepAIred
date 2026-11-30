@@ -2,7 +2,7 @@
  * ui.jsx — small shared UI kit for the PrepAIred app shell and insight pages.
  * Icons are inline SVG (no emoji, no icon dependency); charts are plain SVG so no chart library is needed.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 const ICONS = {
   home: <><path d="M3 11.5 12 3l9 8.5" /><path d="M5 10v10h5v-6h4v6h5V10" /></>,
@@ -36,6 +36,7 @@ const ICONS = {
   flip: <><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /><path d="M3 21v-5h5" /></>,
   bookmark: <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z" />,
   bookmarkFilled: <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z" fill="currentColor" />,
+  volume: <><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16.5 8.5a5 5 0 0 1 0 7" /></>,
 };
 
 export function Icon({ name, size = 18, className = "", title }) {
@@ -82,6 +83,53 @@ export const BAND_META = {
   needs_work: { label: "Needs work", tone: "danger" },
   unknown: { label: "No data", tone: "neutral" },
 };
+
+const DIFFICULTY_ACTION_ICON = { Harder: "↑", Easier: "↓", Same: "→", Baseline: "🧭", "Baseline->RL": "🧭" };
+const DIFFICULTY_ACTION_LABEL = { Harder: "Harder", Easier: "Easier", Same: "Same", Baseline: "Baseline", "Baseline->RL": "Baseline complete" };
+
+/**
+ * Turns the orchestrator's real difficulty-decision reason string (from
+ * `_adapt_difficulty`/`HybridOrchestrator.suggest`, e.g. "PPO: Harder —
+ * score=0.91, avg=0.78") into a short, human-readable badge -- same
+ * underlying signal, just not raw code-speak. Never adds a justification
+ * the backend didn't actually report.
+ */
+export function formatDifficultyReason(action, reason) {
+  const icon = DIFFICULTY_ACTION_ICON[action] || "•";
+  const label = DIFFICULTY_ACTION_LABEL[action] || action || "Adapting";
+  let text = String(reason || "").trim();
+  text = text.replace(/^(PPO|Non-RL Recovery(?:\s*\[[^\]]*\])?)\s*:\s*/i, "");
+  text = text.replace(new RegExp(`^${(action || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[—-]\\s*`, "i"), "");
+  text = text.replace(/score=([\d.]+)/i, (_, v) => `score ${Math.round(parseFloat(v) * 100)}%`);
+  text = text.replace(/avg=([\d.]+)/i, (_, v) => `trend ${Math.round(parseFloat(v) * 100)}%`);
+  return { icon, label, detail: text };
+}
+
+const SCORING_STAGE_ORDER = ["transcribing", "scoring", "feedback"];
+const SCORING_STAGE_LABEL = { transcribing: "Transcribing", scoring: "Scoring concepts", feedback: "Writing feedback" };
+
+/**
+ * Staged "what's happening" indicator shown instead of a plain spinner while
+ * an answer is being processed. `stage` is one of "transcribing"/"scoring"/
+ * "feedback" (see InterviewRoom.jsx's processingStage) -- stages before it
+ * show as done, the current one as active, later ones as pending. This is an
+ * indicative sequence grounded in the real pipeline order (STT, then the
+ * evaluator, then Qwen feedback), not a literal backend progress feed.
+ */
+export function ScoringStages({ stage }) {
+  if (!stage) return null;
+  const activeIdx = SCORING_STAGE_ORDER.indexOf(stage);
+  return (
+    <div className="scoring-stages" role="status" aria-live="polite">
+      {SCORING_STAGE_ORDER.map((key, i) => (
+        <span key={key} className={`scoring-stage ${i < activeIdx ? "done" : i === activeIdx ? "active" : "pending"}`}>
+          {i < activeIdx ? "✓" : i === activeIdx ? <span className="spinner" style={{ width: 10, height: 10 }} /> : "·"}
+          {" "}{SCORING_STAGE_LABEL[key]}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 export function tzOffsetMinutes() {
   return -new Date().getTimezoneOffset();
@@ -148,21 +196,79 @@ export function Meter({ value, tone, label, height = 8, className = "" }) {
 }
 
 /* ── charts ─────────────────────────────────────────────────────────── */
+
 /**
- * LineChart — points: [{ label, value (0..1), detail? }]. Draws the evaluator band boundaries (0.40 / 0.60).
+ * Trailing moving average over up to `window` preceding real points (fewer at
+ * the start). `null`/`undefined` entries are skipped rather than treated as
+ * 0, so a gap never drags the average down -- it is a smoothing transform of
+ * the real values only, never a fabricated one.
  */
-export function LineChart({ points, height = 200, ariaLabel = "Score trend", bands = true }) {
+export function movingAverage(values, window = 3) {
+  return values.map((_, i) => {
+    const slice = values.slice(Math.max(0, i - window + 1), i + 1).filter((v) => v !== null && v !== undefined);
+    if (!slice.length) return null;
+    return slice.reduce((a, b) => a + b, 0) / slice.length;
+  });
+}
+
+/**
+ * LineChart — points: [{ label, value (0..1 or null), detail? }]. `value: null`
+ * (no scored answer for that slot) renders as a grey gap -- no line segment
+ * bridges it and no score is implied -- instead of silently drawing a 0.
+ * Draws the evaluator band boundaries (0.40 / 0.60).
+ *
+ * `secondary` (optional): a second overlay series, same point shape,
+ * pre-normalized to 0..1 by the caller, drawn as a dashed line with its own
+ * dot color (e.g. a moving average, or a difficulty track).
+ * `onPointClick(index, point)` (optional): makes each real (non-null) primary
+ * point a keyboard-reachable button.
+ */
+export function LineChart({ points, secondary, height = 200, ariaLabel = "Score trend", bands = true, onPointClick }) {
+  const areaGradientId = `chart-area-fade-${useId()}`;
   const W = 640, H = height, padL = 38, padR = 14, padT = 12, padB = 26;
   const n = points.length;
   if (!n) return null;
   const x = (i) => padL + (n === 1 ? (W - padL - padR) / 2 : (i * (W - padL - padR)) / (n - 1));
   const y = (v) => padT + (1 - Math.max(0, Math.min(1, v))) * (H - padT - padB);
-  const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
-  const area = `${path} L${x(n - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z`;
+  const hasValue = (p) => p && p.value !== null && p.value !== undefined && !Number.isNaN(p.value);
+
+  // Break the primary line/area into segments at any gap so a missing point
+  // never draws as a drop to 0.
+  const segments = [];
+  let current = [];
+  points.forEach((p, i) => {
+    if (hasValue(p)) current.push(i);
+    else if (current.length) { segments.push(current); current = []; }
+  });
+  if (current.length) segments.push(current);
+  const pathFor = (idxs) => idxs.map((i, k) => `${k ? "L" : "M"}${x(i).toFixed(1)},${y(points[i].value).toFixed(1)}`).join(" ");
+  const linePaths = segments.filter((s) => s.length > 1).map(pathFor);
+  const areaPaths = segments.filter((s) => s.length > 1).map((idxs) =>
+    `${pathFor(idxs)} L${x(idxs[idxs.length - 1]).toFixed(1)},${y(0)} L${x(idxs[0]).toFixed(1)},${y(0)} Z`);
+
+  let secPaths = [];
+  if (secondary) {
+    const secSegments = [];
+    let secCurrent = [];
+    secondary.forEach((p, i) => {
+      if (hasValue(p)) secCurrent.push(i);
+      else if (secCurrent.length) { secSegments.push(secCurrent); secCurrent = []; }
+    });
+    if (secCurrent.length) secSegments.push(secCurrent);
+    secPaths = secSegments.filter((s) => s.length > 1)
+      .map((idxs) => idxs.map((i, k) => `${k ? "L" : "M"}${x(i).toFixed(1)},${y(secondary[i].value).toFixed(1)}`).join(" "));
+  }
+
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   const labelEvery = Math.max(1, Math.ceil(n / 7));
   return (
     <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={ariaLabel} preserveAspectRatio="none">
+      <defs>
+        <linearGradient id={areaGradientId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" style={{ stopColor: "var(--accent)", stopOpacity: 0.32 }} />
+          <stop offset="100%" style={{ stopColor: "var(--accent)", stopOpacity: 0 }} />
+        </linearGradient>
+      </defs>
       {ticks.map((t) => (
         <g key={t}>
           <line x1={padL} x2={W - padR} y1={y(t)} y2={y(t)} className="gl" />
@@ -172,20 +278,79 @@ export function LineChart({ points, height = 200, ariaLabel = "Score trend", ban
       {bands && [0.4, 0.6].map((t) => (
         <line key={t} x1={padL} x2={W - padR} y1={y(t)} y2={y(t)} className="band" />
       ))}
-      {n > 1 && <path d={area} className="area" />}
-      {n > 1 && <path d={path} className="line" />}
-      {points.map((p, i) => (
-        <g key={i}>
-          <circle cx={x(i)} cy={y(p.value)} r={n > 30 ? 2.6 : 4} className="dot">
-            <title>{`${p.label}: ${Math.round(p.value * 100)}%${p.detail ? ` — ${p.detail}` : ""}`}</title>
-          </circle>
-          {i % labelEvery === 0 && (
-            <text x={x(i)} y={H - 8} className="axis" textAnchor="middle">{p.label}</text>
-          )}
-        </g>
+      {areaPaths.map((d, i) => <path key={`area-${i}`} d={d} className="area" fill={`url(#${areaGradientId})`} />)}
+      {linePaths.map((d, i) => <path key={`line-${i}`} d={d} className="line" />)}
+      {secPaths.map((d, i) => <path key={`sline-${i}`} d={d} className="line line-secondary" />)}
+      {secondary && secondary.map((p, i) => !hasValue(p) ? null : (
+        <circle key={`sec-${i}`} cx={x(i)} cy={y(p.value)} r={2.4} className="dot dot-secondary">
+          <title>{`${p.label}: ${p.detail || Math.round(p.value * 100) + "%"}`}</title>
+        </circle>
       ))}
+      {points.map((p, i) => {
+        const missing = !hasValue(p);
+        const clickable = !!onPointClick && !missing;
+        return (
+          <g key={i}>
+            <circle
+              cx={x(i)} cy={missing ? y(0) : y(p.value)} r={n > 30 ? 2.6 : 4}
+              className={`dot${missing ? " dot-missing" : ""}${clickable ? " dot-clickable" : ""}`}
+              onClick={clickable ? () => onPointClick(i, p) : undefined}
+              onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPointClick(i, p); } } : undefined}
+              tabIndex={clickable ? 0 : undefined}
+              role={clickable ? "button" : undefined}
+              aria-label={clickable ? `${p.label}: ${Math.round(p.value * 100)}%${p.detail ? `, ${p.detail}` : ""}. Activate to view this question.` : undefined}
+            >
+              <title>{missing ? `${p.label}: no scored answer` : `${p.label}: ${Math.round(p.value * 100)}%${p.detail ? ` — ${p.detail}` : ""}`}</title>
+            </circle>
+            {i % labelEvery === 0 && (
+              <text x={x(i)} y={H - 8} className="axis" textAnchor="middle">{p.label}</text>
+            )}
+          </g>
+        );
+      })}
     </svg>
   );
+}
+
+/**
+ * Animates a displayed number counting up from 0 to `value` once, on mount or
+ * whenever `value` changes (e.g. when dashboard data finishes loading).
+ * Purely a presentation effect -- never changes the underlying value. Respects
+ * prefers-reduced-motion by jumping straight to the final value.
+ */
+export function useCountUp(value, { duration = 700, decimals = 0 } = {}) {
+  const [display, setDisplay] = useState(0);
+  const prevRef = useRef(0);
+
+  useEffect(() => {
+    const target = typeof value === "number" && !Number.isNaN(value) ? value : 0;
+    const reduceMotion = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduceMotion) {
+      setDisplay(target);
+      prevRef.current = target;
+      return;
+    }
+    const start = prevRef.current;
+    const startTime = performance.now();
+    let frame;
+    const tick = (now) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3); // ease-out-cubic
+      setDisplay(start + (target - start) * eased);
+      if (t < 1) frame = requestAnimationFrame(tick);
+      else prevRef.current = target;
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+
+  // toFixed's trailing zero (e.g. "0.0", "23.5") is the point when decimals>0 --
+  // converting back to a Number here would silently strip it (Number("0.0")
+  // === 0, rendering as "0" instead of "0.0"), so this returns a formatted
+  // string in that case rather than a plain number.
+  return decimals > 0 ? display.toFixed(decimals) : Math.round(display);
 }
 
 /** Dots showing the last few outcomes of a concept: c = covered, m = missing. */

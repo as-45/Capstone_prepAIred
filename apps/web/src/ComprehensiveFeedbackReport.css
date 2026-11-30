@@ -1,0 +1,156 @@
+/* ComprehensiveFeedbackReport — dedicated enhanced report for the
+   second-follow-up-completion case only. Uses the app's existing design
+   tokens (App.css :root vars) exclusively -- no new color system. */
+
+.cfr-overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(10, 12, 20, 0.6);
+  display: flex;
+  justify-content: center;
+  padding: 24px 16px;
+  overflow-y: auto;
+}
+
+.cfr-overlay-scroll {
+  width: 100%;
+  max-width: 960px;
+  margin: auto 0;
+}
+
+.cfr-root {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 28px;
+  box-shadow: var(--shadow-card);
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+.cfr-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+}
+
+.cfr-hero-left { flex: 1; min-width: 240px; }
+
+.cfr-hero-badges { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cfr-play-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px;
+  padding: 4px 12px; font-size: 12px; font-weight: 600; color: var(--text-2);
+  cursor: pointer; transition: border-color .15s ease, color .15s ease;
+}
+.cfr-play-btn:hover { border-color: var(--accent); color: var(--accent); }
+.cfr-play-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-glow); }
+
+.cfr-title {
+  font-family: "Syne", sans-serif;
+  font-size: 24px;
+  margin: 10px 0 4px;
+  color: var(--text);
+}
+
+.cfr-subtitle { color: var(--text-2); font-size: 14px; margin: 0 0 12px; }
+
+.cfr-overall-summary { color: var(--text); line-height: 1.6; margin: 0; }
+
+.cfr-fallback-note {
+  display: flex; align-items: center; gap: 6px;
+  color: var(--text-3); font-size: 12px; margin-top: 10px;
+}
+
+.cfr-hero-right {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+
+.cfr-credits-chip {
+  display: flex; align-items: center; gap: 6px;
+  background: var(--accent-glow); color: var(--accent);
+  border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 700;
+}
+
+.cfr-section { margin: 22px 0; }
+.cfr-section h3 {
+  font-family: "Syne", sans-serif; font-size: 16px; margin: 0 0 10px;
+  color: var(--text); display: flex; align-items: center; gap: 6px;
+}
+
+.cfr-p { color: var(--text-2); line-height: 1.6; margin: 0 0 8px; font-size: 14px; }
+.cfr-muted { color: var(--text-3); font-size: 13px; }
+.cfr-empty { color: var(--text-3); font-size: 13px; font-style: italic; }
+.cfr-improve { color: var(--text); }
+.cfr-evidence { color: var(--text-3); font-size: 12px; font-style: italic; margin: 6px 0 0; }
+
+/* Performance journey — simple vertical stepper */
+.cfr-journey { display: flex; flex-direction: column; gap: 14px; }
+.cfr-journey-step { display: flex; gap: 14px; }
+.cfr-journey-dot {
+  flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%;
+  background: var(--accent-glow); color: var(--accent); font-weight: 800;
+  display: flex; align-items: center; justify-content: center; font-size: 13px;
+}
+.cfr-journey-content { flex: 1; }
+.cfr-journey-label { font-weight: 700; color: var(--text); margin-bottom: 4px; font-size: 13px; }
+.cfr-tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.cfr-tag { font-size: 11px; padding: 3px 9px; border-radius: 999px; }
+.cfr-tag-good { background: rgba(54,217,143,0.14); color: var(--success); }
+.cfr-tag-bad { background: rgba(255,79,106,0.14); color: var(--danger); }
+
+/* Expandable concept cards */
+.cfr-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.cfr-card {
+  border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  background: var(--surface-2);
+}
+.cfr-card-good { border-left: 3px solid var(--success); }
+.cfr-card-bad { border-left: 3px solid var(--danger); }
+.cfr-card-neutral { border-left: 3px solid var(--text-3); }
+
+.cfr-card-head {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  background: transparent; border: none; cursor: pointer;
+  padding: 10px 12px; text-align: left; color: var(--text); font-size: 13px; font-weight: 600;
+  transition: background 0.15s ease;
+}
+.cfr-card-head:hover { background: var(--surface); }
+.cfr-card-icon { display: flex; }
+.cfr-card-title { flex: 1; }
+.cfr-chevron { transform: rotate(90deg); transition: transform 0.2s ease; display: flex; }
+.cfr-chevron.open { transform: rotate(-90deg); }
+
+.cfr-card-body { padding: 0 14px 14px; }
+
+.cfr-list { margin: 0; padding-left: 18px; color: var(--text-2); font-size: 14px; line-height: 1.7; }
+
+.cfr-code-block {
+  background: var(--code-bg); border-radius: 10px; padding: 14px;
+  overflow-x: auto; font-size: 13px; color: var(--text); border: 1px solid var(--border);
+}
+.cfr-code-note { color: var(--text-3); font-size: 12px; margin-top: 6px; }
+
+.cfr-summary-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 20px;
+}
+@media (max-width: 560px) { .cfr-summary-grid { grid-template-columns: 1fr; } }
+
+.cfr-recommendation {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--accent-glow); border-radius: 12px; padding: 14px 16px;
+  color: var(--text); font-size: 14px; margin-top: 20px;
+}
+
+.cfr-actions { display: flex; justify-content: center; margin-top: 24px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cfr-root, .cfr-card-body { animation: none !important; }
+  .cfr-chevron { transition: none; }
+}
