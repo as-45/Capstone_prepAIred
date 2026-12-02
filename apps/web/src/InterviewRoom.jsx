@@ -377,7 +377,7 @@ export default function InterviewRoom({ navigate }) {
         <div className="startup-overlay" aria-live="polite">
           <div className="startup-card">
             <div className="startup-logo brand-identity brand-animate">
-              <span className="brand-mark" aria-hidden="true"><span className="brand-mark-core" /></span>
+              <span className="brand-mark" aria-hidden="true"><img className="brand-mark-img" src="/prepaired-logo.png" alt="" /></span>
               <span className="topbar-logo">
                 <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>
                 <span className="brand-tag"> | Interview Preparation Platform</span>
@@ -415,7 +415,7 @@ export default function InterviewRoom({ navigate }) {
       {/* ── Topbar ───────────────────────────────────────────── */}
       <div className="interview-topbar">
         <span className="brand-identity brand-animate" style={{ fontSize: 16 }}>
-          <span className="brand-mark" aria-hidden="true"><span className="brand-mark-core" /></span>
+          <span className="brand-mark" aria-hidden="true"><img className="brand-mark-img" src="/prepaired-logo.png" alt="" /></span>
           <span className="topbar-logo">
             <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>
             <span className="brand-tag"> | Adaptive Interview</span>

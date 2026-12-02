@@ -274,9 +274,13 @@ add_bullets(COL1_X, y2, COL_W, Mm(100), [
     "Safety-hardened by design: \u03c1=0.38 vs. R-alone \u03c1=0.48 \u2014 trades raw correlation for keyword-stuffing resistance.",
     "Guardrails, not PPO, drive the improvement: the rule-based heuristic alone beats the full RL+guardrail system.",
 ], size=BULLET_SIZE, space_after=BULLET_SPACE)
-add_picture_fit(f"{ASSETS}/chart_ablation.png", COL1_X, Mm(415), COL_W, Mm(120))
-add_text(COL1_X, Mm(538), COL_W, Mm(14),
-         [[("The heuristic alone (0.473) outperforms every PPO variant; guardrails, not the learned policy, drive the ~44% improvement over fixed difficulty (1.200\u2192 0.677). PPO's own marginal contribution is not established.", 14, False, True, TEXT_DARK)]],
+chart_half_w = (COL_W - Mm(6)) // 2
+add_picture_fit(f"{ROOT}/Updated_guidelines/poster_source_assets/chart_rl_ablation_rho.png",
+                 COL1_X, Mm(415), chart_half_w, Mm(120))
+add_picture_fit(f"{ROOT}/Updated_guidelines/poster_source_assets/chart_evaluator_component_ablation.png",
+                 COL1_X + chart_half_w + Mm(6), Mm(415), chart_half_w, Mm(120))
+add_text(COL1_X, Mm(538), COL_W, Mm(34),
+         [[("Left: a separate adaptation-\u03c1 ablation (10 sessions/condition, higher=better) \u2014 PPO+guardrails \u03c1=0.871 vs. heuristic \u22120.040; conflicts with the Tracking-MAE result above (heuristic 0.473 beats PPO+guardrails 0.677), not yet reconciled. Right: a development-stage evaluator-component ablation vs. a synthetic-proxy baseline (\u03c1=0.9152) \u2014 shown for illustration only, not the current verified human benchmark (\u03c1=0.3812, see bullets).", 12.5, False, True, TEXT_DARK)]],
          align=PP_ALIGN.CENTER)
 
 def draw_rect_photo(px, py, w_mm, h_mm, fname, caption_lines, border_color, cache_key):

@@ -57,6 +57,17 @@ function highlightConcepts(text, covered = [], missing = []) {
   return nodes;
 }
 
+// Per-question score series, shared by the Overview and Timeline tabs so the
+// "score per question" chart is computed the same way in both places.
+function buildScorePoints(r) {
+  const scores    = r.score_history || r.question_results?.map((q) => q.score) || [];
+  const questions = r.question_results || [];
+  return scores.map((v, i) => ({
+    label: `Q${i + 1}`, value: v,
+    detail: questions[i]?.topic ? questions[i].topic.replace(/_/g, " ") : undefined,
+  }));
+}
+
 // ── Mini score bar (reused everywhere) ───────────────────────────
 function MiniBar({ label, value, color }) {
   const pct = Math.round((value ?? 0) * 100);
@@ -232,7 +243,7 @@ export default function Report({ navigate }) {
             </div>
 
             {/* Three things to revise first -- the session's own top missing
-                concepts, same data as the "Gaps to Address" card below, just
+                concepts, same data as the "Focus Areas" card below, just
                 surfaced immediately in the hero. */}
             {(r.missing_concepts || []).length > 0 && (
               <div className="revise-first-hero">
@@ -263,7 +274,7 @@ export default function Report({ navigate }) {
           ))}
         </div>
 
-        {activeTab === "overview"   && <OverviewTab   r={r} />}
+        {activeTab === "overview"   && <OverviewTab   r={r} onJumpToQuestion={jumpToQuestion} />}
         {activeTab === "questions"  && (
           <QuestionsTab r={r} candidateId={candidate?.id} bookmarkedIds={bookmarkedIds} onToggleBookmark={toggleBookmark}
             focusIndex={focusQIndex} onFocusHandled={() => setFocusQIndex(null)}
@@ -306,7 +317,7 @@ const MILESTONE_LABELS = {
   completed_medium: { icon: "🏆", label: "Promoted: Medium → Hard" },
 };
 
-function OverviewTab({ r }) {
+function OverviewTab({ r, onJumpToQuestion }) {
   const topicScores = r.topic_scores || {};
   // Derived, read-only labels (see InterviewOrchestrator._compute_milestones) --
   // purely descriptive of this session, same spirit as the existing verdict/trend labels.
@@ -314,9 +325,35 @@ function OverviewTab({ r }) {
     .filter(([, v]) => v === true)
     .map(([k]) => k);
 
+  const scorePoints = buildScorePoints(r);
+  // Ranked by how many questions each concept was missing in -- real counts
+  // from the evaluator's own per-question feedback, never invented.
+  const focusConcepts = r.missing_concepts_detail || [];
+
   return (
     <div className="tab-content fade-up">
       <div className="overview-grid">
+
+        {/* Score per question -- the same series as the Timeline tab's chart,
+            surfaced here too since this tab is what candidates see first. */}
+        {scorePoints.length > 0 && (
+          <div className="card report-card" style={{ gridColumn: "span 2" }}>
+            <div className="report-card-header">
+              <span className="report-card-icon" style={{ background: "var(--accent-glow)" }}>📈</span>
+              <h3>Score by Question</h3>
+            </div>
+            <LineChart
+              ariaLabel="Score per question in this session"
+              points={scorePoints}
+              onPointClick={onJumpToQuestion ? (i) => onJumpToQuestion(i) : undefined}
+            />
+            {onJumpToQuestion && (
+              <div className="legend" style={{ marginTop: 8 }}>
+                <span className="small faint">Click a point to see that question's full feedback</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Milestones achieved */}
         {achievedMilestones.length > 0 && (
@@ -377,13 +414,29 @@ function OverviewTab({ r }) {
           }
         </div>
 
-        {/* Gaps */}
+        {/* Gaps -- explicitly framed as "focus on this" with how many questions
+            each concept came up missing in, so it's clear what to study next. */}
         <div className="card report-card">
           <div className="report-card-header">
             <span className="report-card-icon" style={{ background: "rgba(255,79,106,0.14)" }}>🔍</span>
-            <h3>Gaps to Address</h3>
+            <h3>Focus Areas — What to Improve</h3>
           </div>
-          {(r.missing_concepts || []).length > 0
+          {focusConcepts.length > 0 ? (
+            <>
+              <p className="empty-msg" style={{ marginBottom: 8 }}>
+                Concentrate your next study session on these, ranked by how often they came up:
+              </p>
+              {focusConcepts.map((c, i) => (
+                <div key={i} className="concept-row missing">
+                  <span className="concept-dot" style={{ background: "var(--danger)" }} />
+                  <span style={{ flex: 1 }}>{c.concept}</span>
+                  <span className="badge badge-danger" style={{ fontSize: 11, flexShrink: 0 }}>
+                    missed in {c.missed_count}/{c.questions_total} question{c.questions_total === 1 ? "" : "s"}
+                  </span>
+                </div>
+              ))}
+            </>
+          ) : (r.missing_concepts || []).length > 0
             ? (r.missing_concepts || []).map((m, i) => (
               <div key={i} className="concept-row missing">
                 <span className="concept-dot" style={{ background: "var(--danger)" }} />

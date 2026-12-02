@@ -361,6 +361,13 @@ code, pre, .mono { font-family: 'JetBrains Mono', monospace; }
   animation: logoCorePulse 1.6s ease-in-out infinite;
 }
 
+.brand-mark-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
 .brand-animate {
   display: inline-flex;
   align-items: center;

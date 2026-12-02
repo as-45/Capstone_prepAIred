@@ -26,6 +26,12 @@ function writeJSON(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
 }
 
+/** 1 decimal only when the value actually needs it (credits can be .5-fractional). */
+function formatCredits(n) {
+  const v = Number(n) || 0;
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
 function greeting(name) {
   const h = new Date().getHours();
   const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -315,7 +321,16 @@ export default function Dashboard({ navigate }) {
             <div className="fade-up stagger-4">
               <Kpi icon="target" label="Credits earned"
                 value={data.totals.credits_earned ?? 0} decimals={1}
-                sub={`of ${data.totals.max_possible_credits ?? 0} possible at first attempt`} />
+                sub={(() => {
+                  const earned = data.totals.credits_earned ?? 0;
+                  // max_possible_credits is always 5 * number of eligible questions
+                  // asked across the candidate's history (see _compute_credits_totals).
+                  const max = data.totals.max_possible_credits ?? 0;
+                  const remaining = Math.max(0, Math.round((max - earned) * 10) / 10);
+                  return remaining > 0
+                    ? `${formatCredits(remaining)} credit${remaining === 1 ? "" : "s"} away from max (${formatCredits(max)})`
+                    : max > 0 ? `Max possible credits reached (${formatCredits(max)})` : "Answer questions to start earning credits";
+                })()} />
             </div>
           </div>
 

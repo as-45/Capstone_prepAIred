@@ -378,9 +378,13 @@ add_bullets(COL1_X + Mm(10), y2 + Mm(8), COL_W - Mm(16), Mm(80), [
 ], size=BULLET_SIZE, bullet_color=TEAL_DK, space_after=BULLET_SPACE)
 chart_card_y = Mm(477)
 card_panel(COL1_X, chart_card_y, COL_W, Mm(100), WHITE, ORANGE)
-add_picture_fit(f"{ASSETS}/chart_ablation.png", COL1_X + Mm(8), chart_card_y + Mm(6), COL_W - Mm(16), Mm(86))
-add_text(COL1_X, Mm(581), COL_W, Mm(10),
-         [[("RL + guardrails cut difficulty-tracking error (MAE) nearly in half vs. the raw PPO policy.", 14.5, False, True, TEXT_DARK)]],
+chart_half_w = (COL_W - Mm(16) - Mm(6)) // 2
+add_picture_fit(f"{ROOT}/Updated_guidelines/poster_source_assets/chart_rl_ablation_rho.png",
+                 COL1_X + Mm(8), chart_card_y + Mm(6), chart_half_w, Mm(86))
+add_picture_fit(f"{ROOT}/Updated_guidelines/poster_source_assets/chart_evaluator_component_ablation.png",
+                 COL1_X + Mm(8) + chart_half_w + Mm(6), chart_card_y + Mm(6), chart_half_w, Mm(86))
+add_text(COL1_X, Mm(581), COL_W, Mm(13),
+         [[("Left: adaptation-ρ ablation — PPO+guardrails 0.871 vs. heuristic −0.040 (conflicts with the Tracking-MAE result above, not yet reconciled). Right: development-stage evaluator ablation vs. a synthetic baseline ρ=0.9152 — illustrative only, not the verified ρ=0.3812 benchmark.", 10.5, False, True, TEXT_DARK)]],
          align=PP_ALIGN.CENTER)
 
 def draw_circle_photo(px, py, diameter_mm, fname, caption_lines, ring_color, cache_key):

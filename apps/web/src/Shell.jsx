@@ -80,7 +80,7 @@ export default function Shell({ page, navigate, title, subtitle, actions, childr
           <span className={`toggle-arrow${collapsed ? "" : " is-open"}`}><Icon name="arrow" size={13} /></span>
         </button>
         <div className="side-brand brand-identity">
-          <span className="brand-mark" aria-hidden="true"><span className="brand-mark-core" /></span>
+          <span className="brand-mark" aria-hidden="true"><img className="brand-mark-img" src="/prepaired-logo.png" alt="" /></span>
           {!collapsed && <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>}
         </div>
         {!collapsed && <div className="nav-label">Workspace</div>}
@@ -114,7 +114,7 @@ export default function Shell({ page, navigate, title, subtitle, actions, childr
       <div className="shell-main">
         <div className="mobile-top">
           <span className="brand-identity">
-            <span className="brand-mark" aria-hidden="true"><span className="brand-mark-core" /></span>
+            <span className="brand-mark" aria-hidden="true"><img className="brand-mark-img" src="/prepaired-logo.png" alt="" /></span>
             <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>
           </span>
           <span className="row">

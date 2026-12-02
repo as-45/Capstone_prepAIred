@@ -9,7 +9,7 @@ export default function Topbar({ navigate, showNav = true }) {
     <header className="topbar">
       <span className="brand-identity brand-animate">
         <span className="brand-mark" aria-hidden="true">
-          <span className="brand-mark-core" />
+          <img className="brand-mark-img" src="/prepaired-logo.png" alt="" />
         </span>
         <span className="topbar-logo">
           <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>

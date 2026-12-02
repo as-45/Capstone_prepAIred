@@ -74,7 +74,7 @@ export default function Login({ navigate }) {
       <div className="login-header">
         <div className="brand-identity brand-animate" style={{ fontSize: 22 }}>
           <span className="brand-mark" aria-hidden="true">
-            <span className="brand-mark-core" />
+            <img className="brand-mark-img" src="/prepaired-logo.png" alt="" />
           </span>
           <span className="topbar-logo">
             <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>

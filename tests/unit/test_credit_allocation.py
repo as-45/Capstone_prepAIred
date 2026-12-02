@@ -242,3 +242,21 @@ def test_generate_report_exposes_credits_fields_end_to_end():
     credits_by_qid = {r["question_id"]: r["credits"] for r in root_rows}
     assert credits_by_qid["q0"] == 5.0
     assert credits_by_qid["q1"] == 0.0
+
+
+def test_generate_report_missing_concepts_detail_has_real_counts():
+    # Both answers miss "gap" (2/2 questions); only the second also misses "other".
+    o = _orch_for_credits(n=2)
+    qv0 = o._question_queue[0]
+    qv1 = o._question_queue[1]
+    o._update_session_state(qv0, 0.50, {"status": "evaluated", "missing_concepts": ["gap"]}, transcript="t")
+    o._update_session_state(qv1, 0.20, {"status": "evaluated", "missing_concepts": ["gap", "other"]}, transcript="t")
+
+    report = o._generate_report()
+
+    detail = {d["concept"]: d for d in report["missing_concepts_detail"]}
+    assert detail["gap"]["missed_count"] == 2
+    assert detail["gap"]["questions_total"] == 2
+    assert detail["other"]["missed_count"] == 1
+    # Same ranking as the existing plain-name list, just with counts attached.
+    assert report["missing_concepts"][0] == "gap"

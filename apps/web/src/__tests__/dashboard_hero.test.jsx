@@ -81,16 +81,24 @@ describe("Dashboard hero and KPI display", () => {
     expect(screen.queryByText("0%")).not.toBeInTheDocument();
   });
 
-  it("shows the real lifetime Credits earned KPI, out of the real max possible", async () => {
+  it("shows the real lifetime Credits earned KPI, with the gap to max possible below it", async () => {
     renderDashboard();
     await waitFor(() => expect(screen.getByText("Credits earned")).toBeInTheDocument());
     expect(screen.getByText("23.5")).toBeInTheDocument();
-    expect(screen.getByText(/of 35 possible at first attempt/i)).toBeInTheDocument();
+    // 35 max - 23.5 earned = 11.5 credits remaining to reach max.
+    expect(screen.getByText(/11\.5 credits away from max \(35\)/i)).toBeInTheDocument();
   });
 
   it("shows 0 credits (not blank/fabricated) for a candidate with no history yet", async () => {
     renderDashboard({ ...baseData, totals: { ...baseData.totals, credits_earned: undefined, max_possible_credits: undefined } });
     await waitFor(() => expect(screen.getByText("Credits earned")).toBeInTheDocument());
     expect(screen.getByText("0.0")).toBeInTheDocument();
+    expect(screen.getByText(/Answer questions to start earning credits/i)).toBeInTheDocument();
+  });
+
+  it("shows a 'max reached' message instead of a negative/zero gap when earned equals max", async () => {
+    renderDashboard({ ...baseData, totals: { ...baseData.totals, credits_earned: 35, max_possible_credits: 35 } });
+    await waitFor(() => expect(screen.getByText("Credits earned")).toBeInTheDocument());
+    expect(screen.getByText(/Max possible credits reached \(35\)/i)).toBeInTheDocument();
   });
 });

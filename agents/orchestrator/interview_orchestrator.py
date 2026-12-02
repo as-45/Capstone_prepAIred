@@ -3275,6 +3275,14 @@ class InterviewOrchestrator:
             "dsa_score": round(sum(dsa_scores) / max(len(dsa_scores), 1), 3),
             "strengths": [k for k, _ in strong_counts.most_common(6)],
             "missing_concepts": [k for k, _ in missing_counts.most_common(8)],
+            # Same ranking as missing_concepts, but with the real counts attached
+            # (how many of this session's answered questions mentioned it as
+            # missing) so the report can explicitly say what to focus on, not
+            # just list the concept names.
+            "missing_concepts_detail": [
+                {"concept": k, "missed_count": cnt, "questions_total": len(q_results)}
+                for k, cnt in missing_counts.most_common(8)
+            ],
             "covered_concepts": [k for k, _ in covered_counts.most_common(8)],
             "topic_scores": topic_scores,
             "difficulty_history": self._state.get("difficulty_history", []),
