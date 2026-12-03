@@ -12,6 +12,18 @@ const MILESTONE_META = {
   completed_medium: { emoji: "🏆", title: "Promoted to Hard!", body: "Two strong answers in a row at Medium — excellent." },
 };
 
+// Decorative confetti burst, deterministic (no Math.random in render) so it is
+// stable across re-renders. Only ever shown inside a real, backend-persisted
+// milestone celebration.
+const CONFETTI_COLORS = ["var(--accent)", "var(--accent-2)", "var(--accent-3, var(--accent-2))", "var(--success)"];
+const CONFETTI = Array.from({ length: 28 }, (_, i) => ({
+  x: (i * 37) % 100,
+  dx: ((i * 53) % 120) - 60,
+  r: (i * 97) % 720 - 360,
+  d: (i % 7) * 70,
+  c: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+}));
+
 export default function Celebration({ event, onDismiss }) {
   const dialogRef = useRef(null);
 
@@ -43,6 +55,11 @@ export default function Celebration({ event, onDismiss }) {
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="confetti" aria-hidden="true">
+          {CONFETTI.map((c, i) => (
+            <span key={i} style={{ "--x": `${c.x}%`, "--dx": `${c.dx}px`, "--r": `${c.r}deg`, "--d": `${c.d}ms`, "--c": c.c }} />
+          ))}
+        </div>
         <div className="celebration-emoji" aria-hidden="true">{meta.emoji}</div>
         <h2 id="celebration-title">{meta.title}</h2>
         <p id="celebration-body">{meta.body}</p>

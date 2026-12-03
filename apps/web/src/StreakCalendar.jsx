@@ -42,7 +42,7 @@ export default function StreakCalendar({ days, weeksToShow = 10 }) {
     <div className="streak-cal">
       <div className="streak-cal-grid" role="img" aria-label={`Activity calendar: ${totalActive} active days in the shown range`}>
         {columns.map((col, ci) => (
-          <div className="streak-cal-col" key={ci}>
+          <div className="streak-cal-col" key={ci} style={{ "--i": ci }}>
             {col.map((cell, ri) => {
               const empty = cell.count === null;
               return (

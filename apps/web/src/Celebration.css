@@ -89,3 +89,25 @@
     animation: none !important;
   }
 }
+
+/* Confetti burst (decorative, aria-hidden). */
+.confetti { position: absolute; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+.confetti span {
+  position: absolute;
+  top: -12px;
+  left: var(--x);
+  width: 7px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--c);
+  opacity: 0;
+  animation: confettiFall 1.6s cubic-bezier(.2, .7, .4, 1) var(--d) forwards;
+}
+.confetti span:nth-child(3n) { width: 6px; height: 6px; border-radius: 50%; }
+@keyframes confettiFall {
+  0%   { opacity: 1; transform: translate(0, 0) rotate(0deg); }
+  100% { opacity: 0; transform: translate(var(--dx), 340px) rotate(var(--r)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .confetti { display: none; }
+}

@@ -2,6 +2,7 @@ import { useState, useEffect, useContext, useRef } from "react";
 import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import ScoreRing from "./ScoreRing";
+import DifficultyStaircase from "./DifficultyStaircase";
 import BookmarkToggle from "./BookmarkToggle";
 import { api } from "./api";
 import { startPractice } from "./practice";
@@ -256,10 +257,10 @@ export default function Report({ navigate }) {
           </div>
 
           <div className="hero-rings">
-            <ScoreRing score={overallPct} size={140} label="Overall" color={verdict.color} />
+            <ScoreRing score={overallPct} size={140} label="Overall" color={verdict.color} delay={0.15} />
             <div className="mini-rings">
-              <ScoreRing score={Math.round((r.c_score   || 0) * 100)} size={88} label="C Language" color="var(--accent)" />
-              <ScoreRing score={Math.round((r.dsa_score || 0) * 100)} size={88} label="DSA"        color="var(--accent-2)" />
+              <ScoreRing score={Math.round((r.c_score   || 0) * 100)} size={88} label="C Language" color="var(--accent)" delay={0.5} />
+              <ScoreRing score={Math.round((r.dsa_score || 0) * 100)} size={88} label="DSA"        color="var(--accent-2)" delay={0.7} />
             </div>
           </div>
         </div>
@@ -405,7 +406,7 @@ function OverviewTab({ r, onJumpToQuestion }) {
           </div>
           {(r.strengths || []).length > 0
             ? (r.strengths || []).map((s, i) => (
-              <div key={i} className="concept-row strength">
+              <div key={i} className="concept-row strength" style={{ "--i": i }}>
                 <span className="concept-dot" style={{ background: "var(--success)" }} />
                 <span>{s}</span>
               </div>
@@ -427,7 +428,7 @@ function OverviewTab({ r, onJumpToQuestion }) {
                 Concentrate your next study session on these, ranked by how often they came up:
               </p>
               {focusConcepts.map((c, i) => (
-                <div key={i} className="concept-row missing">
+                <div key={i} className="concept-row missing" style={{ "--i": i }}>
                   <span className="concept-dot" style={{ background: "var(--danger)" }} />
                   <span style={{ flex: 1 }}>{c.concept}</span>
                   <span className="badge badge-danger" style={{ fontSize: 11, flexShrink: 0 }}>
@@ -438,7 +439,7 @@ function OverviewTab({ r, onJumpToQuestion }) {
             </>
           ) : (r.missing_concepts || []).length > 0
             ? (r.missing_concepts || []).map((m, i) => (
-              <div key={i} className="concept-row missing">
+              <div key={i} className="concept-row missing" style={{ "--i": i }}>
                 <span className="concept-dot" style={{ background: "var(--danger)" }} />
                 <span>{m}</span>
               </div>
@@ -808,6 +809,27 @@ function TimelineTab({ r, onJumpToQuestion }) {
         )}
       </div>
 
+      {/* Difficulty staircase: the stored per-question difficulty, each step's
+          dot coloured by that question's stored score band. */}
+      {hasDifficultyOverlay && (
+        <div className="card report-card" style={{ padding: 24 }}>
+          <div className="report-card-header">
+            <span className="report-card-icon" style={{ background: "var(--accent-glow)" }}>🪜</span>
+            <h3>Difficulty Staircase</h3>
+          </div>
+          <DifficultyStaircase
+            levels={perQDifficulty}
+            scores={scores}
+            height={150}
+            onStepClick={onJumpToQuestion ? (i) => onJumpToQuestion(i) : undefined}
+            ariaLabel="Difficulty level per question"
+          />
+          <div className="legend" style={{ marginTop: 8 }}>
+            <span className="small faint">Each step is one question&apos;s difficulty (1–5). Dot colour: score band (green ≥ 60%, amber 40–60%, red &lt; 40%).</span>
+          </div>
+        </div>
+      )}
+
       {/* Per-question score table */}
       <div className="card report-card" style={{ padding: 0, overflow: "hidden" }}>
         <div style={{ padding: "16px 20px", borderBottom: "1px solid var(--border)" }}>
@@ -902,7 +924,7 @@ function ConceptGroup({ title, color, icon, items }) {
       {items.length === 0
         ? <p className="empty-msg">None in this category.</p>
         : items.map(([concept], i) => (
-          <div key={i} className="concept-row">
+          <div key={i} className="concept-row" style={{ "--i": i }}>
             <span className="concept-dot" style={{ background: color }} />
             <span style={{ flex: 1 }}>{concept}</span>
             <span className="badge" style={{ background: `color-mix(in srgb, ${color} 14%, transparent)`, color, fontSize: 11 }}>

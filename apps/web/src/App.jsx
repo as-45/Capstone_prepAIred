@@ -12,7 +12,9 @@ import Bookmarks from "./Bookmarks";
 import WhoItsFor from "./WhoItsFor";
 import FAQ from "./FAQ";
 import { ThemeContext, SessionContext } from "./contexts";
+import { useSpotlight, withViewTransition } from "./motion";
 import "./App.css";
+import "./motion.css";
 
 const CANDIDATE_KEY = "prepaired.candidate";
 const PAGES = ["login", "demo", "dashboard", "weakness", "analytics", "topics", "interview", "report", "admin", "bookmarks", "who-its-for", "faq"];
@@ -40,6 +42,7 @@ export default function App() {
   const [candidate, setCandidateState] = useState(loadCandidate);
   const [page, setPage] = useState(() => (loadCandidate() ? "dashboard" : "login"));
   const [session, setSession] = useState(null);
+  useSpotlight();
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -68,12 +71,16 @@ export default function App() {
   }, [setCandidate]);
 
   const navigate = (p) => {
-    if (!candidate && ["dashboard", "weakness", "analytics", "bookmarks"].includes(p)) {
-      setPage("login");
-      return;
-    }
-    setPage(p);
-    window.scrollTo?.(0, 0);
+    // Same routing logic as before; only wrapped in a View Transition (when the
+    // browser supports it) so the page change animates instead of jumping.
+    withViewTransition(() => {
+      if (!candidate && ["dashboard", "weakness", "analytics", "bookmarks"].includes(p)) {
+        setPage("login");
+        return;
+      }
+      setPage(p);
+      window.scrollTo?.(0, 0);
+    });
   };
 
   const current = PAGES.includes(page) ? page : "login";

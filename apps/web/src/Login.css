@@ -272,3 +272,37 @@
   .login-right { width: 100%; }
   .login-actions { justify-content: flex-start; }
 }
+
+/* ── Animated hero background (decorative) ───────────────── */
+.orb-1 { animation: loginOrbDrift1 18s ease-in-out infinite alternate; }
+.orb-2 { animation: loginOrbDrift2 22s ease-in-out infinite alternate; }
+@keyframes loginOrbDrift1 { to { transform: translate(120px, 80px) scale(1.15); } }
+@keyframes loginOrbDrift2 { to { transform: translate(-140px, -60px) scale(1.2); } }
+
+.login-mesh {
+  position: fixed;
+  inset: -20%;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.35;
+  filter: blur(70px);
+  background:
+    radial-gradient(30% 35% at 30% 30%, var(--accent-glow), transparent 70%),
+    radial-gradient(28% 30% at 70% 60%, var(--accent-2-glow), transparent 70%),
+    radial-gradient(25% 28% at 50% 85%, var(--accent-3-glow, var(--accent-2-glow)), transparent 70%);
+  animation: loginMeshSpin 40s linear infinite;
+}
+@keyframes loginMeshSpin { to { transform: rotate(360deg); } }
+
+.login-orb-row { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.login-orb-caption {
+  font-family: 'Syne', sans-serif; font-size: 12px; font-weight: 600;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--text-2);
+}
+
+.feature-chip { transition: transform .2s var(--ease-spring, ease-out), border-color .2s ease, box-shadow .2s ease; }
+.feature-chip:hover { transform: translateY(-3px); border-color: var(--accent); box-shadow: 0 6px 20px -8px var(--accent-glow); }
+
+@media (prefers-reduced-motion: reduce) {
+  .orb-1, .orb-2, .login-mesh { animation: none; }
+}

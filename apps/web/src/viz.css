@@ -1,0 +1,70 @@
+/* Shared styles for small data visuals: Sparkline, TopicRadar, GoalRing. */
+
+.sparkline { margin-top: 10px; height: 34px; }
+.sparkline svg { display: block; overflow: visible; }
+.sparkline-line { stroke-dasharray: 1; stroke-dashoffset: 0; filter: drop-shadow(0 0 4px var(--accent-glow)); }
+.sparkline.is-inview .sparkline-line { animation: sparkDraw 1.2s var(--ease-out, ease-out) 0.2s backwards; }
+.sparkline.is-inview .sparkline-area { animation: sparkFade 0.9s ease 0.6s backwards; }
+.sparkline:not(.is-inview) .sparkline-line { stroke-dashoffset: 1; }
+.sparkline:not(.is-inview) .sparkline-area { opacity: 0; }
+@keyframes sparkDraw { from { stroke-dashoffset: 1; } }
+@keyframes sparkFade { from { opacity: 0; } }
+
+.topic-radar { display: flex; justify-content: center; margin: 4px 0 12px; }
+.topic-radar svg { overflow: visible; }
+.radar-ring { fill: none; stroke: var(--border); stroke-width: 1; }
+.radar-ring.band { stroke: var(--border-hi); stroke-dasharray: 3 4; }
+.radar-spoke { stroke: var(--border); stroke-width: 1; }
+.radar-shape {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 10px var(--accent-glow));
+  transform-box: view-box;
+  transform-origin: center;
+}
+.topic-radar.is-inview .radar-shape { animation: radarGrow 900ms var(--ease-spring, ease-out) backwards; }
+.topic-radar:not(.is-inview) .radar-shape { transform: scale(0); }
+@keyframes radarGrow { from { transform: scale(0); opacity: 0; } }
+.radar-dot { fill: var(--accent); stroke: var(--bg); stroke-width: 1.5; transition: r .15s ease; }
+.radar-dot.low { fill: var(--surface); stroke: var(--accent); stroke-dasharray: 2 2; }
+.radar-vertex:hover .radar-dot { r: 6; }
+.topic-radar.is-inview .radar-vertex { animation: popIn 380ms var(--ease-spring, ease-out) backwards; animation-delay: calc(var(--i, 0) * 60ms + 450ms); }
+.radar-label { fill: var(--text-2); font-size: 10.5px; font-family: 'DM Sans', sans-serif; }
+
+/* Weekly-goal ring in the dashboard hero. */
+.goal-ring { position: relative; width: 92px; height: 92px; flex-shrink: 0; }
+.goal-ring svg { transform: rotate(-90deg); overflow: visible; }
+.goal-ring-track { stroke: color-mix(in srgb, var(--text) 10%, transparent); }
+.goal-ring-arc {
+  stroke: var(--accent);
+  filter: drop-shadow(0 0 6px var(--accent-glow));
+  transition: stroke-dashoffset .8s var(--ease-out, ease-out);
+  animation: ringDraw 1.3s var(--ease-out, ease-out) 0.3s backwards;
+}
+.goal-ring.done .goal-ring-arc { stroke: var(--success); filter: drop-shadow(0 0 8px var(--success)); }
+.goal-ring-center {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-family: 'Syne', sans-serif; line-height: 1;
+}
+.goal-ring-num { font-size: 19px; font-weight: 800; color: var(--text); }
+.goal-ring-sub { font-size: 8px; color: var(--text-3); margin-top: 3px; letter-spacing: .04em; text-transform: uppercase; }
+
+/* KPI tiles: icon chip + subtle gradient top edge (bento feel). */
+.kpi { position: relative; overflow: hidden; }
+.kpi::before {
+  content: '';
+  position: absolute; left: 0; right: 0; top: 0; height: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent-3, var(--accent-2)));
+  opacity: .55;
+  transform-origin: left;
+  animation: kpiEdge 900ms var(--ease-out, ease-out) 200ms backwards;
+}
+@keyframes kpiEdge { from { transform: scaleX(0); } }
+.kpi .kpi-label svg {
+  padding: 4px; box-sizing: content-box; border-radius: 8px;
+  color: var(--accent); background: var(--accent-glow);
+}
+
+/* Equal-height KPI tiles in the bento row (the grid item wrapper already stretches). */
+.grid-4 > .fade-up > .panel.kpi { height: 100%; }

@@ -1,4 +1,5 @@
 import { useState, useContext } from "react";
+import VoiceOrb from "./VoiceOrb";
 import { SessionContext } from "./contexts";
 import ThemeToggle from "./ThemeToggle";
 import { api } from "./api";
@@ -70,6 +71,7 @@ export default function Login({ navigate }) {
       {/* Ambient orbs */}
       <div className="orb orb-1" />
       <div className="orb orb-2" />
+      <div className="login-mesh" aria-hidden="true" />
 
       <div className="login-header">
         <div className="brand-identity brand-animate" style={{ fontSize: 22 }}>
@@ -86,6 +88,10 @@ export default function Login({ navigate }) {
 
       <div className="login-center">
         <div className="login-left fade-up">
+          <div className="login-orb-row" aria-hidden="true">
+            <VoiceOrb state="speaking" size={58} />
+            <span className="login-orb-caption">Adaptive AI interviewer</span>
+          </div>
           <h1 className="login-headline">
             Ace your<br />
             <span className="gradient-text">technical & DSA</span><br />

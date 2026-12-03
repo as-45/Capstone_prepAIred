@@ -1,0 +1,132 @@
+/* Audio-reactive voice orb (see VoiceOrb.jsx). Colours per state:
+   idle = calm amber/teal, listening = warm amber reacting to mic level,
+   thinking = violet swirl, speaking = teal breathing. */
+
+.vorb {
+  --c1: var(--accent);
+  --c2: var(--accent-2);
+  --c3: var(--accent-3, #a78bfa);
+  --spin: 14s;
+  position: relative;
+  width: var(--size, 96px);
+  height: var(--size, 96px);
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+
+.vorb-halo {
+  position: absolute;
+  inset: -22%;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--c1) 35%, transparent), transparent 65%);
+  filter: blur(8px);
+  opacity: calc(0.45 + var(--lvl, 0) * 0.55);
+  transform: scale(calc(0.9 + var(--lvl, 0) * 0.35));
+  transition: transform 90ms linear, opacity 120ms linear;
+}
+
+.vorb-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--c1) 55%, transparent);
+  opacity: 0;
+}
+
+.vorb-core {
+  position: relative;
+  width: 72%;
+  height: 72%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--c1) 70%, #fff 0%), color-mix(in srgb, var(--c2) 55%, #000 20%));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--c1) 40%, transparent),
+    0 0 calc(18px + var(--lvl, 0) * 26px) color-mix(in srgb, var(--c1) 55%, transparent),
+    inset 0 -6px 14px rgba(0, 0, 0, 0.35);
+  transform: scale(calc(1 + var(--lvl, 0) * 0.22));
+  transition: transform 90ms linear, box-shadow 120ms linear;
+  animation: vorbBreathe 4.5s ease-in-out infinite;
+}
+
+.vorb-blob {
+  position: absolute;
+  width: 75%;
+  height: 75%;
+  border-radius: 45% 55% 60% 40% / 50% 40% 60% 50%;
+  mix-blend-mode: screen;
+  filter: blur(6px);
+  opacity: 0.85;
+}
+.vorb-blob-1 { background: var(--c1); top: -15%; left: -10%; animation: vorbSwirl var(--spin) linear infinite; }
+.vorb-blob-2 { background: var(--c2); bottom: -20%; right: -15%; animation: vorbSwirl calc(var(--spin) * 1.3) linear infinite reverse; }
+.vorb-blob-3 { background: var(--c3); top: 20%; left: 25%; width: 55%; height: 55%; opacity: 0.55; animation: vorbSwirl calc(var(--spin) * 0.8) linear infinite; }
+
+.vorb-gloss {
+  position: absolute;
+  inset: 8% 18% 52% 18%;
+  border-radius: 50%;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.45), transparent);
+  filter: blur(2px);
+}
+
+.vorb-icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.55));
+  z-index: 2;
+}
+
+/* ── States ───────────────────────────────────────────────── */
+.vorb-idle { --spin: 18s; }
+.vorb-idle .vorb-core { filter: saturate(0.75); }
+
+.vorb-listening { --c1: var(--accent); --c2: var(--accent-2); --spin: 6s; }
+.vorb-listening .vorb-core { animation: none; }
+.vorb-listening .vorb-ring-1 { animation: vorbRipple 1.6s var(--ease-out, ease-out) infinite; }
+.vorb-listening .vorb-ring-2 { animation: vorbRipple 1.6s var(--ease-out, ease-out) 0.8s infinite; }
+
+.vorb-thinking { --c1: var(--accent-3, #a78bfa); --c2: var(--accent-2); --c3: var(--accent); --spin: 2.2s; }
+.vorb-thinking .vorb-core { animation: vorbThink 1.4s ease-in-out infinite; }
+.vorb-thinking .vorb-ring-1 {
+  opacity: 1;
+  border-color: transparent;
+  border-top-color: var(--accent-3, #a78bfa);
+  border-right-color: color-mix(in srgb, var(--accent-3, #a78bfa) 40%, transparent);
+  animation: spin 1.1s linear infinite;
+}
+
+.vorb-speaking { --c1: var(--accent-2); --c2: var(--accent); --spin: 5s; }
+.vorb-speaking .vorb-core { animation: vorbSpeak 0.9s ease-in-out infinite; }
+.vorb-speaking .vorb-ring-1 { animation: vorbRipple 2.2s var(--ease-out, ease-out) infinite; border-color: color-mix(in srgb, var(--accent-2) 60%, transparent); }
+
+@keyframes vorbSwirl {
+  0%   { transform: rotate(0deg) translateX(6%) rotate(0deg); }
+  100% { transform: rotate(360deg) translateX(6%) rotate(-360deg); }
+}
+@keyframes vorbBreathe {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.04); }
+}
+@keyframes vorbThink {
+  0%, 100% { transform: scale(0.96); }
+  50%      { transform: scale(1.03); }
+}
+@keyframes vorbSpeak {
+  0%, 100% { transform: scale(1); }
+  30%      { transform: scale(1.08); }
+  60%      { transform: scale(0.98); }
+}
+@keyframes vorbRipple {
+  0%   { opacity: 0.7; transform: scale(0.85); }
+  100% { opacity: 0;   transform: scale(1.55); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vorb *, .vorb { animation: none !important; transition: none !important; }
+  .vorb-core { transform: none; }
+}

@@ -13,6 +13,9 @@ import { isFollowupPayload, primaryIndexFromPayload, questionProgressLabel } fro
 import interviewCompleteTrophyImg from "./assets/interview-complete-trophy.png";
 import speakingWaveformImg from "./assets/speaking-waveform.png";
 import InterviewerAvatar from "./InterviewerAvatar";
+import VoiceOrb from "./VoiceOrb";
+import DifficultyShift from "./DifficultyShift";
+import DifficultyStaircase from "./DifficultyStaircase";
 import "./InterviewRoom.css";
 
 const PANEL = { VOICE: "voice", CODE: "code" };
@@ -372,6 +375,9 @@ export default function InterviewRoom({ navigate }) {
 
       <Celebration event={activeMilestone} onDismiss={handleDismissMilestone} />
 
+      {/* Visual-only: announces a real difficulty change received over the WS. */}
+      <DifficultyShift difficulty={difficulty} decision={lastDifficultyDecision} />
+
       {/* Startup overlay */}
       {showStartScreen && (
         <div className="startup-overlay" aria-live="polite">
@@ -527,11 +533,13 @@ export default function InterviewRoom({ navigate }) {
               </div>
 
               <div className="waveform-container">
-                <div className={`mic-visual-wrap${isRecording ? " active" : ""}`} aria-hidden="true">
-                  <span className="mic-glow-ring" />
-                  <span className="mic-glow-ring mic-glow-ring-2" />
-                  <span className="mic-icon-badge"><Icon name="mic" size={20} /></span>
-                </div>
+                <VoiceOrb
+                  state={isRecording ? "listening" : phase === "evaluating" ? "thinking" : ttsActive ? "speaking" : "idle"}
+                  level={audioLevel}
+                  size={84}
+                >
+                  <Icon name="mic" size={20} />
+                </VoiceOrb>
                 <WaveformBar level={audioLevel} isActive={isRecording} />
                 {isRecording && (
                   <img src={speakingWaveformImg} alt="" aria-hidden="true" className="speaking-waveform-glow" />
@@ -663,6 +671,16 @@ export default function InterviewRoom({ navigate }) {
             <div className="sidebar-stats">
               <div className="card stat-card">
                 <DifficultyTracker current={difficulty} history={diffHistory} />
+                {diffHistory.length > 1 && (
+                  <div style={{ marginTop: 12 }}>
+                    <DifficultyStaircase
+                      levels={diffHistory}
+                      height={96}
+                      stepLabel={(i) => (i === 0 ? "Start" : `#${i}`)}
+                      ariaLabel="Difficulty changes this session"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="card stat-card">

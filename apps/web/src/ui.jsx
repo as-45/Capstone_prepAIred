@@ -326,7 +326,7 @@ export function LineChart({
  * Purely a presentation effect -- never changes the underlying value. Respects
  * prefers-reduced-motion by jumping straight to the final value.
  */
-export function useCountUp(value, { duration = 700, decimals = 0 } = {}) {
+export function useCountUp(value, { duration = 700, decimals = 0, delay = 0 } = {}) {
   const [display, setDisplay] = useState(0);
   const prevRef = useRef(0);
 
@@ -340,17 +340,22 @@ export function useCountUp(value, { duration = 700, decimals = 0 } = {}) {
       return;
     }
     const start = prevRef.current;
-    const startTime = performance.now();
+    let startTime = null;
     let frame;
+    let delayTimer;
     const tick = (now) => {
+      if (startTime === null) startTime = now;
       const t = Math.min(1, (now - startTime) / duration);
       const eased = 1 - Math.pow(1 - t, 3); // ease-out-cubic
       setDisplay(start + (target - start) * eased);
       if (t < 1) frame = requestAnimationFrame(tick);
       else prevRef.current = target;
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    // Optional start delay (ms) lets staged reveals count up in sequence;
+    // the default of 0 keeps the original behaviour.
+    if (delay > 0) delayTimer = setTimeout(() => { frame = requestAnimationFrame(tick); }, delay);
+    else frame = requestAnimationFrame(tick);
+    return () => { clearTimeout(delayTimer); cancelAnimationFrame(frame); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 

@@ -1,0 +1,86 @@
+.dstair { width: 100%; }
+.dstair svg { display: block; overflow: visible; }
+.dstair-grid { stroke: var(--border); stroke-dasharray: 2 4; }
+.dstair-axis { fill: var(--text-3); font-size: 8.5px; font-family: 'JetBrains Mono', monospace; }
+.dstair-path {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 4px var(--accent-glow));
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.dstair.is-inview .dstair-path { animation: dstairDraw 1.1s var(--ease-out, ease-out) backwards; }
+.dstair.is-inview .dstair-tail { animation: dstairDraw 0.7s var(--ease-out, ease-out) 0.15s backwards; }
+@keyframes dstairDraw { from { stroke-dashoffset: 1; } }
+
+.dstair-dot { vector-effect: non-scaling-stroke; transition: r 0.15s ease; }
+.dstair.is-inview .dstair-step { animation: popIn 380ms var(--ease-spring, ease-out) backwards; animation-delay: calc(min(var(--i, 0), 20) * 50ms + 200ms); transform-box: fill-box; transform-origin: center; }
+.dstair-step.clickable { cursor: pointer; }
+.dstair-step.clickable:hover .dstair-dot { r: 6.5; }
+
+.dstair-pulse {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dstairPulse 1.8s ease-out infinite;
+}
+@keyframes dstairPulse {
+  0%   { opacity: 0.8; transform: scale(0.5); }
+  100% { opacity: 0;   transform: scale(1.6); }
+}
+
+/* ── Live "difficulty shifted" toast (DifficultyShift.jsx) ── */
+.dshift {
+  position: fixed;
+  bottom: 28px;
+  left: 50%;
+  z-index: 60;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(92vw, 520px);
+  padding: 10px 16px 10px 10px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--dshift-c) 45%, var(--border));
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35), 0 0 30px -8px var(--dshift-c);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  animation: dshiftIn 520ms var(--ease-spring, ease-out) both;
+  pointer-events: auto;
+}
+.dshift.leaving { animation: dshiftOut 260ms var(--ease-in, ease-in) both; }
+.dshift-icon {
+  display: grid; place-items: center;
+  width: 34px; height: 34px; flex-shrink: 0;
+  border-radius: 10px;
+  font-size: 18px; font-weight: 800;
+  color: var(--dshift-c);
+  background: color-mix(in srgb, var(--dshift-c) 16%, transparent);
+}
+.dshift.up   .dshift-icon { animation: dshiftHop 900ms var(--ease-spring, ease-out) 200ms both; }
+.dshift.down .dshift-icon { animation: dshiftDrop 900ms var(--ease-spring, ease-out) 200ms both; }
+.dshift-title { font-family: 'Syne', sans-serif; font-weight: 700; font-size: 14px; color: var(--text); }
+.dshift-detail { font-size: 12px; color: var(--text-2); margin-top: 2px; line-height: 1.4; }
+.dshift-levels { display: flex; gap: 4px; margin-left: auto; padding-left: 6px; }
+.dshift-levels span { width: 7px; height: 18px; border-radius: 3px; background: var(--border-hi); transition: background 0.3s ease; }
+.dshift-levels span.on { background: var(--dshift-c); box-shadow: 0 0 8px -2px var(--dshift-c); }
+
+@keyframes dshiftIn  { from { opacity: 0; transform: translate(-50%, 18px) scale(0.95); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
+@keyframes dshiftOut { to   { opacity: 0; transform: translate(-50%, 12px) scale(0.97); } }
+@keyframes dshiftHop  { 0% { transform: translateY(8px); opacity: 0; } 60% { transform: translateY(-4px); opacity: 1; } 100% { transform: none; } }
+@keyframes dshiftDrop { 0% { transform: translateY(-8px); opacity: 0; } 60% { transform: translateY(4px); opacity: 1; } 100% { transform: none; } }
+
+@media (max-width: 640px) { .dshift { bottom: 84px; } .dshift-levels { display: none; } }
+
+/* Before the chart scrolls into view, keep the line undrawn so the draw-in
+   does not flash. useInView reports true immediately where
+   IntersectionObserver is unavailable, so nothing stays hidden there. */
+.dstair:not(.is-inview) .dstair-path { stroke-dashoffset: 1; }
+.dstair:not(.is-inview) .dstair-step { opacity: 0; }

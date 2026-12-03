@@ -1,4 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from "react";
+import Sparkline from "./Sparkline";
+import TopicRadar from "./TopicRadar";
+import "./viz.css";
 import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import { api } from "./api";
@@ -261,7 +264,7 @@ export default function Dashboard({ navigate }) {
     <Shell page="dashboard" navigate={navigate} title={greeting(candidate?.name)} subtitle={subtitle} actions={actions}>
       {!loading && data && (
         <div className="dash-hero fade-up">
-          <span className="dash-hero-badge" aria-hidden="true">🎯</span>
+          {!hasHistory && <span className="dash-hero-badge" aria-hidden="true">🎯</span>}
           <div className="dash-hero-inner">
             <div>
               <h1>
@@ -279,6 +282,7 @@ export default function Dashboard({ navigate }) {
                   : "Answer a few questions and PrepAIred starts adapting to your level."}
               </p>
             </div>
+            {hasHistory && <GoalRing value={data.week.sessions} goal={goal} />}
           </div>
         </div>
       )}
@@ -321,6 +325,7 @@ export default function Dashboard({ navigate }) {
                 {data.totals.avg_score !== null && (
                   <Badge tone={BAND_META[bandOf(data.totals.avg_score)].tone}>{BAND_META[bandOf(data.totals.avg_score)].label}</Badge>
                 )}
+                <Sparkline values={(data.score_trend || []).map((p) => p.avg_score)} max={1} />
               </Kpi>
             </div>
             <div className="fade-up stagger-3">
@@ -340,7 +345,9 @@ export default function Dashboard({ navigate }) {
                   return remaining > 0
                     ? `${formatCredits(remaining)} credit${remaining === 1 ? "" : "s"} away from max (${formatCredits(max)})`
                     : max > 0 ? `Max possible credits reached (${formatCredits(max)})` : "Answer questions to start earning credits";
-                })()} />
+                })()}>
+                <Sparkline values={(data.credit_trend || []).map((p) => p.credits_earned)} color="var(--accent-2)" />
+              </Kpi>
             </div>
           </div>
 
@@ -432,6 +439,7 @@ export default function Dashboard({ navigate }) {
                 <p className="small faint">Topic results appear after you answer questions.</p>
               ) : (
                 <div className="stack" style={{ gap: 14 }}>
+                  <TopicRadar topics={data.topics} />
                   <div>
                     <div className="small muted" style={{ marginBottom: 4 }}>Needs attention</div>
                     <TopicBars items={data.topics.filter((t) => t.band === "needs_work").slice(0, 4)} empty="No topic is below the 40% boundary." />
@@ -523,5 +531,27 @@ function TrendChip({ cmp }) {
       <Icon name={up ? "up" : down ? "down" : "arrow"} size={12} />
       {up ? "+" : ""}{Math.round(cmp.delta * 100)} pts vs earlier
     </Badge>
+  );
+}
+
+/** Weekly-goal progress ring: sessions this week (real) against the user's own goal. */
+function GoalRing({ value = 0, goal = 1, size = 92 }) {
+  const r = size / 2 - 7;
+  const circ = 2 * Math.PI * r;
+  const frac = Math.max(0, Math.min(1, goal > 0 ? value / goal : 0));
+  const off = circ * (1 - frac);
+  return (
+    <div className={`goal-ring${frac >= 1 ? " done" : ""}`} role="img" aria-label={`Weekly goal: ${value} of ${goal} sessions`}>
+      <svg width={size} height={size}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth="7" className="goal-ring-track" />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth="7" strokeLinecap="round"
+          className="goal-ring-arc" strokeDasharray={circ} strokeDashoffset={off}
+          style={{ "--circ": circ }} />
+      </svg>
+      <div className="goal-ring-center" aria-hidden="true">
+        <span className="goal-ring-num">{frac >= 1 ? "✓" : `${Math.round(frac * 100)}`}<span style={{ fontSize: 12 }}>{frac >= 1 ? "" : "%"}</span></span>
+        <span className="goal-ring-sub">weekly goal</span>
+      </div>
+    </div>
   );
 }
