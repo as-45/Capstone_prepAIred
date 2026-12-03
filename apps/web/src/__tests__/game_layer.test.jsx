@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, act, waitFor } from "@testing-library/react";
-import { computeBadges, levelInfo, levelStart, takeNewBadges, setFocusMode } from "../game";
+import { levelInfo, levelStart, setFocusMode } from "../game";
 import ComboMeter from "../ComboMeter";
 
 vi.mock("../api", () => ({ api: { getReport: vi.fn() } }));
@@ -23,39 +23,6 @@ describe("levels (XP = stored lifetime credits)", () => {
   it("never goes negative on bad input", () => {
     expect(levelInfo(undefined).xp).toBe(0);
     expect(levelInfo(-5).level).toBe(1);
-  });
-});
-
-describe("badges", () => {
-  const dash = {
-    totals: { sessions_with_answers: 6, questions_attempted: 12, best_score: 0.92, credits_earned: 23.5 },
-    streak: { longest_days: 3 },
-    difficulty: [{ level: 2, attempts: 4 }, { level: 3, attempts: 2 }],
-    comparable_questions: [{ delta: 0.1 }],
-    topics: [{ band: "strong" }, { band: "developing" }],
-  };
-
-  it("unlocks only from stored values", () => {
-    const by = Object.fromEntries(computeBadges(dash, null).map((b) => [b.id, b]));
-    expect(by.first_steps.unlocked).toBe(true);
-    expect(by.regular.unlocked).toBe(true);
-    expect(by.dedicated.unlocked).toBe(false);
-    expect(by.streak3.unlocked).toBe(true);
-    expect(by.ace.unlocked).toBe(true);
-    expect(by.medium.unlocked).toBe(true);
-    expect(by.hard.unlocked).toBe(false);
-    expect(by.comeback.unlocked).toBe(true);
-    // analytics missing -> coding badges report "no data", never a fake 0/locked count
-    expect(by.coder.available).toBe(false);
-  });
-
-  it("celebrates a badge once; first run records existing ones silently", () => {
-    const first = takeNewBadges("c1", computeBadges(dash, null));
-    expect(first).toEqual([]);
-    const more = { ...dash, streak: { longest_days: 7 } };
-    const fresh = takeNewBadges("c1", computeBadges(more, null));
-    expect(fresh.map((b) => b.id)).toEqual(["streak7"]);
-    expect(takeNewBadges("c1", computeBadges(more, null))).toEqual([]);
   });
 });
 

@@ -124,39 +124,3 @@ export function SkillMap({ topics = [], onPractice, busyTopic = null, onExplore 
     </div>
   );
 }
-
-/** Badge cabinet: unlocked badges glow; locked ones show progress toward their rule. */
-export function BadgeCabinet({ badges = [] }) {
-  const groups = [...new Set(badges.map((b) => b.group))];
-  const unlocked = badges.filter((b) => b.unlocked).length;
-  return (
-    <div className="badge-cabinet">
-      <div className="small muted" style={{ marginBottom: 10 }}>{unlocked} of {badges.length} unlocked</div>
-      {groups.map((g) => (
-        <div key={g} className="badge-group">
-          <div className="badge-group-title">{g}</div>
-          <div className="badge-grid">
-            {badges.filter((b) => b.group === g).map((b, i) => (
-              <div key={b.id} className={`badge-tile${b.unlocked ? " unlocked" : ""}`} style={{ "--i": i }}
-                title={b.rule}>
-                <span className="badge-medal" aria-hidden="true">{b.unlocked ? b.icon : "🔒"}</span>
-                <span className="badge-name">{b.name}</span>
-                <span className="badge-rule">{b.rule}</span>
-                {b.unlocked ? (
-                  <span className="badge-state ok">Unlocked</span>
-                ) : b.available ? (
-                  <>
-                    <span className="badge-progress" aria-hidden="true"><span style={{ width: `${b.frac * 100}%` }} /></span>
-                    <span className="badge-state">{`${formatXp(Math.min(b.current, b.target))} / ${b.target}`}</span>
-                  </>
-                ) : (
-                  <span className="badge-state">No data yet</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}

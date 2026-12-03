@@ -40,7 +40,7 @@ function ThemeButton() {
   );
 }
 
-/** Focus mode: hides levels, badges, combos and session summaries (display only). */
+/** Focus mode: hides levels, skill map, combos and session summaries (display only). */
 function FocusButton() {
   const [focus, setFocus] = useFocusMode();
   return (

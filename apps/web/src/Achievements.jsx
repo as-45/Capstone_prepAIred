@@ -1,16 +1,16 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useState } from "react";
 import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import { api } from "./api";
 import { startPractice } from "./practice";
 import { ErrorState, Icon, Skeleton, tzOffsetMinutes, useAsync } from "./ui";
-import { BadgeCabinet, LevelCard, SkillMap } from "./GameWidgets";
-import { computeBadges, initSeenBadges, useFocusMode } from "./game";
+import { LevelCard, SkillMap } from "./GameWidgets";
+import { useFocusMode } from "./game";
 import "./game.css";
 
 /**
- * Achievements: level/XP, skill map and badge cabinet. Read-only view over
- * the existing dashboard + analytics APIs; the only action is the existing
+ * Achievements: level/XP and skill map. Read-only view over the existing
+ * dashboard API; the only action is the existing
  * "start a practice session" flow when a skill node is clicked.
  */
 export default function Achievements({ navigate }) {
@@ -22,20 +22,9 @@ export default function Achievements({ navigate }) {
   const { data, loading, error, reload } = useAsync(async () => {
     if (!candidate?.id) return null;
     const tz = tzOffsetMinutes();
-    const [dash, analytics] = await Promise.all([
-      api.getDashboard(candidate.id, tz),
-      api.getAnalytics ? api.getAnalytics(candidate.id, tz).catch(() => null) : Promise.resolve(null),
-    ]);
-    return { dash, analytics };
+    const dash = await api.getDashboard(candidate.id, tz);
+    return { dash };
   }, [candidate?.id]);
-
-  const badges = useMemo(() => (data?.dash ? computeBadges(data.dash, data.analytics) : []), [data]);
-
-  // First visit in this browser: remember already-unlocked badges, so the
-  // end-of-session summary only ever celebrates genuinely new ones.
-  useEffect(() => {
-    if (candidate?.id && badges.length) initSeenBadges(candidate.id, badges);
-  }, [candidate?.id, badges]);
 
   const practice = async (topicKey) => {
     setActionError("");
@@ -53,10 +42,10 @@ export default function Achievements({ navigate }) {
 
   return (
     <Shell page="achievements" navigate={navigate} title="Achievements"
-      subtitle="Level, skill map and badges, built from your stored practice history">
+      subtitle="Level and skill map, built from your stored practice history">
       {focus ? (
         <div className="panel">
-          <p style={{ marginBottom: 12 }}>Focus mode is on, so game elements (levels, badges, combos, session summaries) are hidden.</p>
+          <p style={{ marginBottom: 12 }}>Focus mode is on, so game elements (levels, skill map, combos, session summaries) are hidden.</p>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setFocus(false)}>
             <Icon name="gamepad" size={14} /> Show game elements
           </button>
@@ -85,16 +74,6 @@ export default function Achievements({ navigate }) {
                   </div>
                 </div>
                 <SkillMap topics={data.dash.topics || []} onPractice={practice} busyTopic={busyTopic} onExplore={() => navigate("topics")} />
-              </section>
-
-              <section className="panel fade-up stagger-2" aria-labelledby="badges-h">
-                <div className="panel-head">
-                  <div>
-                    <h3 id="badges-h">Badges</h3>
-                    <p>Each badge has a fixed rule over your stored practice data.</p>
-                  </div>
-                </div>
-                <BadgeCabinet badges={badges} />
               </section>
             </div>
           )}

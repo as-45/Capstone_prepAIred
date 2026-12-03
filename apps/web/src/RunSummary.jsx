@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { tzOffsetMinutes, useCountUp } from "./ui";
 import { LevelCard } from "./GameWidgets";
-import { computeBadges, formatXp, levelInfo, markRunSummarySeen, runSummarySeen, takeNewBadges, useFocusMode } from "./game";
+import { formatXp, levelInfo, markRunSummarySeen, runSummarySeen, useFocusMode } from "./game";
 import "./game.css";
 import "./Celebration.css";
 
@@ -16,13 +16,13 @@ const CONFETTI = Array.from({ length: 30 }, (_, i) => ({
  * One-time "run summary" shown over a freshly opened session report.
  * Display only, built from:
  *  - the report itself (stars per question, credits earned this session);
- *  - the existing dashboard/analytics read APIs (lifetime credits = XP, badge rules).
+ *  - the existing dashboard read API (lifetime credits = XP).
  * Shown once per session in this browser; never shown in focus mode; if any
  * read fails it simply doesn't appear. Never changes the report.
  */
 export default function RunSummary({ report, candidateId, sessionKey }) {
   const [focus] = useFocusMode();
-  const [state, setState] = useState(null); // { xpNow, xpBefore, newBadges }
+  const [state, setState] = useState(null); // { xpNow, xpBefore }
   const [open, setOpen] = useState(false);
   const closeRef = useRef(null);
 
@@ -35,16 +35,10 @@ export default function RunSummary({ report, candidateId, sessionKey }) {
         const tz = tzOffsetMinutes();
         const dash = await api.getDashboard(candidateId, tz);
         if (cancelled || !dash || typeof dash !== "object" || !dash.totals) return;
-        let analytics = null;
-        try {
-          if (typeof api.getAnalytics === "function") analytics = await api.getAnalytics(candidateId, tz);
-        } catch { analytics = null; }
-        if (cancelled) return;
         const xpNow = Number(dash.totals.credits_earned) || 0;
         const thisRun = typeof report.credits_earned === "number" ? report.credits_earned : 0;
-        const newBadges = takeNewBadges(candidateId, computeBadges(dash, analytics));
         markRunSummarySeen(sessionKey);
-        setState({ xpNow, xpBefore: Math.max(0, xpNow - thisRun), newBadges });
+        setState({ xpNow, xpBefore: Math.max(0, xpNow - thisRun) });
         setOpen(true);
       } catch {
         /* best-effort only: no summary if anything is unavailable */
@@ -113,17 +107,6 @@ export default function RunSummary({ report, candidateId, sessionKey }) {
             {`${formatXp(after.toNext)} XP to Level ${after.level + 1}`}
           </div>
         </div>
-
-        {state.newBadges.length > 0 && (
-          <>
-            <div className="run-section-label">New badges</div>
-            <div className="run-badges">
-              {state.newBadges.map((b, i) => (
-                <span key={b.id} className="run-badge" style={{ "--i": i }} title={b.rule}>{b.icon} {b.name}</span>
-              ))}
-            </div>
-          </>
-        )}
 
         <button ref={closeRef} type="button" className="btn btn-primary" onClick={() => setOpen(false)}>
           View full report

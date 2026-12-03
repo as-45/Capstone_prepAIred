@@ -1,4 +1,4 @@
-/* ── Game layer styles (level card, skill map, badges, run summary, combo) ── */
+/* ── Game layer styles (level card, skill map, run summary, combo) ── */
 
 /* Level card */
 .level-card { display: flex; align-items: center; gap: 16px; }
@@ -83,42 +83,6 @@
 .lg.m-mastered { background: var(--success); } .lg.m-practicing { background: var(--warn); }
 .lg.m-weak { background: var(--danger); } .lg.m-none { border: 1px dashed var(--text-3); }
 
-/* Badges */
-.badge-group { margin-bottom: 18px; }
-.badge-group-title { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); margin-bottom: 8px; font-family: 'Syne', sans-serif; font-weight: 600; }
-.badge-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-.badge-tile {
-  position: relative; overflow: hidden;
-  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px;
-  padding: 14px 10px 12px; border-radius: 14px;
-  background: var(--surface-2); border: 1px solid var(--border);
-  animation: popIn 380ms var(--ease-out, ease-out) both;
-  animation-delay: calc(var(--i, 0) * 35ms);
-}
-.badge-tile:not(.unlocked) { opacity: .78; }
-.badge-tile.unlocked {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  box-shadow: 0 0 22px -10px var(--accent-glow), var(--inner-highlight);
-}
-.badge-tile.unlocked::before {
-  content: ''; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,.14) 45%, transparent 60%);
-  background-size: 250% 100%;
-  animation: badgeSheen 4.5s ease-in-out infinite;
-}
-@keyframes badgeSheen { 0%, 60% { background-position: 150% 0; } 100% { background-position: -100% 0; } }
-.badge-medal {
-  width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-size: 22px;
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-}
-.badge-tile.unlocked .badge-medal { background: radial-gradient(circle, var(--accent-glow), transparent 70%); filter: drop-shadow(0 0 8px var(--accent-glow)); }
-.badge-tile:not(.unlocked) .badge-medal { filter: grayscale(1); }
-.badge-name { font-family: 'Syne', sans-serif; font-weight: 700; font-size: 13px; margin-top: 2px; }
-.badge-rule { font-size: 11px; color: var(--text-3); line-height: 1.35; min-height: 30px; }
-.badge-progress { width: 80%; height: 5px; border-radius: 99px; background: color-mix(in srgb, var(--text) 9%, transparent); overflow: hidden; margin-top: 4px; }
-.badge-progress span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
-.badge-state { font-size: 11px; font-family: 'JetBrains Mono', monospace; color: var(--text-3); }
-.badge-state.ok { color: var(--success); font-weight: 600; }
 
 /* Run summary (end-of-session) */
 .run-backdrop {
@@ -153,13 +117,6 @@
 @keyframes runFade { from { opacity: 0; } }
 @keyframes runPop { from { opacity: 0; transform: scale(.92) translateY(10px); } }
 @keyframes levelUpPop { from { opacity: 0; transform: scale(.4); } }
-.run-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 16px; position: relative; z-index: 1; }
-.run-badge {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px; font-size: 12px; font-weight: 600;
-  background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  animation: popIn .45s var(--ease-spring, ease-out) both; animation-delay: calc(var(--i, 0) * 120ms + 1.4s);
-}
-.run-section-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); margin-bottom: 8px; position: relative; z-index: 1; }
 .run-card .btn { position: relative; z-index: 1; }
 
 /* Combo meter (interview room) */
@@ -179,8 +136,8 @@
 .icon-btn.focus-on { color: var(--accent); border-color: var(--accent); }
 
 @media (prefers-reduced-motion: reduce) {
-  .level-hex, .skill-node, .badge-tile, .badge-tile.unlocked::before, .xp-fill,
-  .run-card, .run-stars span, .run-levelup, .run-badge, .combo-meter, .combo-meter .combo-fire { animation: none !important; }
+  .level-hex, .skill-node, .xp-fill,
+  .run-card, .run-stars span, .run-levelup, .combo-meter, .combo-meter .combo-fire { animation: none !important; }
   .xp-fill { transition: none; }
 }
 
