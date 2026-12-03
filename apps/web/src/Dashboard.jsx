@@ -2,6 +2,8 @@ import { useContext, useEffect, useMemo, useState } from "react";
 import Sparkline from "./Sparkline";
 import TopicRadar from "./TopicRadar";
 import "./viz.css";
+import { LevelCard } from "./GameWidgets";
+import { useFocusMode } from "./game";
 import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import { api } from "./api";
@@ -149,6 +151,7 @@ function PrepPlan({ plan, onChange, topics }) {
 export default function Dashboard({ navigate }) {
   const { candidate, setSession } = useContext(SessionContext);
   const cid = candidate?.id;
+  const [focusMode] = useFocusMode();
   const { loading, data, error, reload } = useAsync(() => api.getDashboard(cid, tzOffsetMinutes()), [cid]);
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
@@ -285,6 +288,12 @@ export default function Dashboard({ navigate }) {
             {hasHistory && <GoalRing value={data.week.sessions} goal={goal} />}
           </div>
         </div>
+      )}
+      {!loading && data && hasHistory && !focusMode && (
+        <button type="button" className="panel level-strip fade-up" onClick={() => navigate("achievements")}
+          aria-label="Open achievements" style={{ width: "100%", textAlign: "left", marginBottom: 18, cursor: "pointer", color: "inherit", font: "inherit" }}>
+          <LevelCard xp={data.totals?.credits_earned ?? 0} compact />
+        </button>
       )}
       {actionError && <div className="toast" role="alert" style={{ marginBottom: 14 }}>{actionError}</div>}
       {error && <div className="panel"><ErrorState error={error} onRetry={reload} what="your dashboard" /></div>}

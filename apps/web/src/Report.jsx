@@ -3,6 +3,7 @@ import { SessionContext } from "./contexts";
 import Shell from "./Shell";
 import ScoreRing from "./ScoreRing";
 import DifficultyStaircase from "./DifficultyStaircase";
+import RunSummary from "./RunSummary";
 import BookmarkToggle from "./BookmarkToggle";
 import { api } from "./api";
 import { startPractice } from "./practice";
@@ -201,6 +202,7 @@ export default function Report({ navigate }) {
   return (
     <Shell page="report" navigate={navigate} title="Session report" subtitle="Scores and concepts come from the evaluator for this session">
       <div className="report-content" style={{ padding: 0 }}>
+        <RunSummary report={r} candidateId={candidate?.id} sessionKey={session?.report_id || session?.id || r.session_id || r.id} />
 
         {/* ── Hero ─────────────────────────────────────────── */}
         <div className="report-hero card fade-up">

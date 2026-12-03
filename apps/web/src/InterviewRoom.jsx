@@ -16,6 +16,7 @@ import InterviewerAvatar from "./InterviewerAvatar";
 import VoiceOrb from "./VoiceOrb";
 import DifficultyShift from "./DifficultyShift";
 import DifficultyStaircase from "./DifficultyStaircase";
+import ComboMeter from "./ComboMeter";
 import "./InterviewRoom.css";
 
 const PANEL = { VOICE: "voice", CODE: "code" };
@@ -433,6 +434,7 @@ export default function InterviewRoom({ navigate }) {
             <div className="progress-fill" style={{ width: `${progress}%` }} />
           </div>
           <span style={{ fontSize: 12, color: "var(--text-2)" }}>{questionProgressLabel({ isFollowup, questionIndex, totalQuestions })}</span>
+          <ComboMeter feedback={feedback} />
         </div>
 
         <div className="interview-topbar-right">

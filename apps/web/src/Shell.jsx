@@ -1,6 +1,8 @@
 import { useContext, useEffect, useState } from "react";
 import { SessionContext, ThemeContext } from "./contexts";
 import { Icon } from "./ui";
+import { useFocusMode } from "./game";
+import "./game.css";
 import "./shell.css";
 
 const SIDEBAR_COLLAPSED_KEY = "prepaired.sidebarCollapsed";
@@ -38,12 +40,31 @@ function ThemeButton() {
   );
 }
 
+/** Focus mode: hides levels, badges, combos and session summaries (display only). */
+function FocusButton() {
+  const [focus, setFocus] = useFocusMode();
+  return (
+    <button
+      type="button"
+      className={`icon-btn${focus ? " focus-on" : ""}`}
+      onClick={() => setFocus(!focus)}
+      aria-pressed={focus}
+      aria-label={focus ? "Focus mode on: show game elements" : "Focus mode off: hide game elements"}
+      title={focus ? "Focus mode on (game elements hidden)" : "Focus mode: hide game elements"}
+    >
+      <Icon name="gamepad" size={16} />
+    </button>
+  );
+}
+
 /**
  * Shared authenticated layout: sidebar on desktop, bottom tab bar on small screens.
  * `title`/`subtitle`/`actions` render the page header.
  */
 export default function Shell({ page, navigate, title, subtitle, actions, children }) {
   const { candidate, signOut } = useContext(SessionContext);
+  const [focus] = useFocusMode();
+  const nav = focus ? NAV : [...NAV, { id: "achievements", label: "Achievements", icon: "trophy" }];
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1"; } catch { return false; }
   });
@@ -84,7 +105,7 @@ export default function Shell({ page, navigate, title, subtitle, actions, childr
           {!collapsed && <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>}
         </div>
         {!collapsed && <div className="nav-label">Workspace</div>}
-        {NAV.map(renderNavItem)}
+        {nav.map(renderNavItem)}
         {!collapsed && <div className="nav-label">Resources</div>}
         {RESOURCE_NAV.map(renderNavItem)}
         {candidate?.is_admin && (
@@ -102,6 +123,7 @@ export default function Shell({ page, navigate, title, subtitle, actions, childr
                 <div className="side-user-name">{candidate?.name?.trim() || "Candidate"}</div>
                 <div className="side-user-sub">{candidate?.email || candidate?.college || ""}</div>
               </div>
+              <FocusButton />
               <ThemeButton />
               <button type="button" className="icon-btn" onClick={signOut} aria-label="Sign out" title="Sign out">
                 <Icon name="logout" size={16} />
@@ -118,6 +140,7 @@ export default function Shell({ page, navigate, title, subtitle, actions, childr
             <span className="brand-word">Prep<span className="brand-ai">AI</span>red</span>
           </span>
           <span className="row">
+            <FocusButton />
             <ThemeButton />
             <button type="button" className="icon-btn" onClick={signOut} aria-label="Sign out"><Icon name="logout" size={16} /></button>
           </span>

@@ -11,13 +11,14 @@ import Demo from "./Demo";
 import Bookmarks from "./Bookmarks";
 import WhoItsFor from "./WhoItsFor";
 import FAQ from "./FAQ";
+import Achievements from "./Achievements";
 import { ThemeContext, SessionContext } from "./contexts";
 import { useSpotlight, withViewTransition } from "./motion";
 import "./App.css";
 import "./motion.css";
 
 const CANDIDATE_KEY = "prepaired.candidate";
-const PAGES = ["login", "demo", "dashboard", "weakness", "analytics", "topics", "interview", "report", "admin", "bookmarks", "who-its-for", "faq"];
+const PAGES = ["login", "demo", "dashboard", "weakness", "analytics", "topics", "interview", "report", "admin", "bookmarks", "who-its-for", "faq", "achievements"];
 
 function loadTheme() {
   try {
@@ -74,7 +75,7 @@ export default function App() {
     // Same routing logic as before; only wrapped in a View Transition (when the
     // browser supports it) so the page change animates instead of jumping.
     withViewTransition(() => {
-      if (!candidate && ["dashboard", "weakness", "analytics", "bookmarks"].includes(p)) {
+      if (!candidate && ["dashboard", "weakness", "analytics", "bookmarks", "achievements"].includes(p)) {
         setPage("login");
         return;
       }
@@ -96,6 +97,7 @@ export default function App() {
           {current === "bookmarks" && <Bookmarks navigate={navigate} />}
           {current === "who-its-for" && <WhoItsFor navigate={navigate} />}
           {current === "faq" && <FAQ navigate={navigate} />}
+          {current === "achievements" && <Achievements navigate={navigate} />}
           {current === "analytics" && <Analytics navigate={navigate} />}
           {current === "topics" && <TopicSelector navigate={navigate} />}
           {current === "interview" && <InterviewRoom navigate={navigate} />}
