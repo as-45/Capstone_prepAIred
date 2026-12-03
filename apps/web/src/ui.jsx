@@ -212,24 +212,32 @@ export function movingAverage(values, window = 3) {
 }
 
 /**
- * LineChart — points: [{ label, value (0..1 or null), detail? }]. `value: null`
+ * LineChart — points: [{ label, value (0..yMax or null), detail? }]. `value: null`
  * (no scored answer for that slot) renders as a grey gap -- no line segment
  * bridges it and no score is implied -- instead of silently drawing a 0.
- * Draws the evaluator band boundaries (0.40 / 0.60).
+ * Draws the evaluator band boundaries (0.40 / 0.60) when `bands` is true.
  *
  * `secondary` (optional): a second overlay series, same point shape,
- * pre-normalized to 0..1 by the caller, drawn as a dashed line with its own
- * dot color (e.g. a moving average, or a difficulty track).
+ * pre-normalized to the same 0..yMax domain by the caller, drawn as a dashed
+ * line with its own dot color (e.g. a moving average, or a difficulty track).
  * `onPointClick(index, point)` (optional): makes each real (non-null) primary
  * point a keyboard-reachable button.
+ * `yMax` (default 1): the top of the y-domain -- raw values (e.g. credits)
+ * use a `yMax` above 1 instead of the default 0..1 score ratio.
+ * `tickLabel`/`valueLabel` (optional): format a y-axis tick / a point's value
+ * for its tooltip and aria-label; default to the 0..1 score-as-percent
+ * formatting every existing caller relies on.
  */
-export function LineChart({ points, secondary, height = 200, ariaLabel = "Score trend", bands = true, onPointClick }) {
+export function LineChart({
+  points, secondary, height = 200, ariaLabel = "Score trend", bands = true, onPointClick,
+  yMax = 1, tickLabel = (t) => Math.round(t * 100), valueLabel = (v) => `${Math.round((v / yMax) * 100)}%`,
+}) {
   const areaGradientId = `chart-area-fade-${useId()}`;
   const W = 640, H = height, padL = 38, padR = 14, padT = 12, padB = 26;
   const n = points.length;
   if (!n) return null;
   const x = (i) => padL + (n === 1 ? (W - padL - padR) / 2 : (i * (W - padL - padR)) / (n - 1));
-  const y = (v) => padT + (1 - Math.max(0, Math.min(1, v))) * (H - padT - padB);
+  const y = (v) => padT + (1 - Math.max(0, Math.min(1, v / yMax))) * (H - padT - padB);
   const hasValue = (p) => p && p.value !== null && p.value !== undefined && !Number.isNaN(p.value);
 
   // Break the primary line/area into segments at any gap so a missing point
@@ -271,8 +279,8 @@ export function LineChart({ points, secondary, height = 200, ariaLabel = "Score 
       </defs>
       {ticks.map((t) => (
         <g key={t}>
-          <line x1={padL} x2={W - padR} y1={y(t)} y2={y(t)} className="gl" />
-          <text x={padL - 8} y={y(t) + 4} className="axis" textAnchor="end">{Math.round(t * 100)}</text>
+          <line x1={padL} x2={W - padR} y1={y(t * yMax)} y2={y(t * yMax)} className="gl" />
+          <text x={padL - 8} y={y(t * yMax) + 4} className="axis" textAnchor="end">{tickLabel(t * yMax)}</text>
         </g>
       ))}
       {bands && [0.4, 0.6].map((t) => (
@@ -283,7 +291,7 @@ export function LineChart({ points, secondary, height = 200, ariaLabel = "Score 
       {secPaths.map((d, i) => <path key={`sline-${i}`} d={d} className="line line-secondary" />)}
       {secondary && secondary.map((p, i) => !hasValue(p) ? null : (
         <circle key={`sec-${i}`} cx={x(i)} cy={y(p.value)} r={2.4} className="dot dot-secondary">
-          <title>{`${p.label}: ${p.detail || Math.round(p.value * 100) + "%"}`}</title>
+          <title>{`${p.label}: ${p.detail || valueLabel(p.value)}`}</title>
         </circle>
       ))}
       {points.map((p, i) => {
@@ -298,9 +306,9 @@ export function LineChart({ points, secondary, height = 200, ariaLabel = "Score 
               onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPointClick(i, p); } } : undefined}
               tabIndex={clickable ? 0 : undefined}
               role={clickable ? "button" : undefined}
-              aria-label={clickable ? `${p.label}: ${Math.round(p.value * 100)}%${p.detail ? `, ${p.detail}` : ""}. Activate to view this question.` : undefined}
+              aria-label={clickable ? `${p.label}: ${valueLabel(p.value)}${p.detail ? `, ${p.detail}` : ""}. Activate to view this question.` : undefined}
             >
-              <title>{missing ? `${p.label}: no scored answer` : `${p.label}: ${Math.round(p.value * 100)}%${p.detail ? ` — ${p.detail}` : ""}`}</title>
+              <title>{missing ? `${p.label}: no scored answer` : `${p.label}: ${valueLabel(p.value)}${p.detail ? ` — ${p.detail}` : ""}`}</title>
             </circle>
             {i % labelEvery === 0 && (
               <text x={x(i)} y={H - 8} className="axis" textAnchor="middle">{p.label}</text>

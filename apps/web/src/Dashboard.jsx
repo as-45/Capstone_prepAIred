@@ -192,6 +192,16 @@ export default function Dashboard({ navigate }) {
     }
   };
 
+  // Nice round ceiling for the credit-trend y-axis (min 4, next multiple of 4
+  // above the highest session's earned credits) -- credits are an unbounded
+  // count, not a 0..1 ratio like the score trend, so they need their own scale.
+  // A multiple of 4 keeps every quarter-tick (0/25/50/75/100%) a whole number.
+  const creditYMax = useMemo(() => {
+    const vals = (data?.credit_trend || []).map((p) => p.credits_earned || 0);
+    const max = vals.length ? Math.max(...vals) : 0;
+    return Math.max(4, Math.ceil(max / 4) * 4);
+  }, [data]);
+
   const targets = useMemo(() => weakAreaTargets(data), [data]);
   const canPractice = targets.topics.length > 0;
   const hasHistory = !!data?.has_history;
@@ -382,6 +392,35 @@ export default function Dashboard({ navigate }) {
               </p>
             </section>
           </div>
+
+          <section className="panel fade-up stagger-2" aria-labelledby="credit-trend-h">
+            <div className="panel-head">
+              <div>
+                <h3 id="credit-trend-h">Credit trend</h3>
+                <p>Credits earned per session, on the fixed 5 / 3 / 1.5 / 0 scale</p>
+              </div>
+            </div>
+            {(data.credit_trend || []).length === 0 ? (
+              <EmptyState icon="target" title="No credits earned yet"
+                action={<button type="button" className="btn btn-primary btn-sm" onClick={() => navigate("topics")}>Start your first interview</button>}>
+                Credits appear after you answer questions in a session.
+              </EmptyState>
+            ) : (
+              <>
+                <LineChart ariaLabel="Credits earned per session" bands={false} yMax={creditYMax}
+                  tickLabel={(v) => formatCredits(v)}
+                  valueLabel={(v) => `${formatCredits(v)} credit${v === 1 ? "" : "s"}`}
+                  points={data.credit_trend.map((p, i) => ({
+                    label: String(i + 1),
+                    value: p.credits_earned,
+                    detail: `of ${formatCredits(p.max_possible_credits)} possible`,
+                  }))} />
+                <div className="legend" style={{ marginTop: 8 }}>
+                  <span><i />X axis: session number · 5 credits on the first correct try, 3 on the second, 1.5 on the third, 0 after that</span>
+                </div>
+              </>
+            )}
+          </section>
 
           <div className="grid grid-2">
             <section className="panel fade-up stagger-1" aria-labelledby="topics-h">

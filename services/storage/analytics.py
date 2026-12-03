@@ -734,7 +734,9 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
             `streak` (current/longest days, last active date), `week`
             (this week's activity), `activity_calendar` (real per-day
             attempt counts over the trailing 70 days, for a GitHub-style
-            calendar), `score_trend` (per active session),
+            calendar), `score_trend` (per active session), `credit_trend`
+            (credits earned per active session, same 5/3/1.5/0 chain scale
+            as `totals.credits_earned`),
             `recent_vs_earlier` (score comparison across session windows,
             if enough sessions), `topics` (from `_topic_stats`),
             `difficulty` (score by difficulty level), `recent_sessions`
@@ -754,6 +756,20 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
     active_sessions = [s for s in session_rows if s["has_activity"]]
     trend = [{"session_id": s["id"], "date": s["created_at"], "avg_score": s["avg_score"], "answered": s["answered"]}
              for s in active_sessions]
+
+    # Per-session credit trend: same fixed 5/3/1.5/0 chain logic as
+    # `_compute_credits_totals`, just grouped per session instead of summed,
+    # so the dashboard can chart credits earned alongside the score trend.
+    attempts_by_session: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for a in attempts:
+        attempts_by_session[a["session_id"]].append(a)
+    credit_trend = []
+    for s in active_sessions:
+        earned, max_possible = _compute_credits_for_session(attempts_by_session.get(s["id"], []))
+        credit_trend.append({
+            "session_id": s["id"], "date": s["created_at"],
+            "credits_earned": round(earned, 2), "max_possible_credits": round(max_possible, 2),
+        })
 
     # recent vs earlier (windows of up to 3 sessions each)
     comparison = None
@@ -838,6 +854,7 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
                  "active_days": len(week_days), "window_start": week_start.isoformat(), "window_end": today.isoformat()},
         "activity_calendar": activity_calendar,
         "score_trend": trend,
+        "credit_trend": credit_trend,
         "recent_vs_earlier": comparison,
         "topics": topic_stats,
         "difficulty": difficulty,
