@@ -1,6 +1,7 @@
 import Shell from "./Shell";
 import { Icon } from "./ui";
 import "./WhoItsFor.css";
+import HowItWorksScene from "./HowItWorksScene";
 
 const AUDIENCES = [
   {
@@ -54,6 +55,14 @@ export default function WhoItsFor({ navigate }) {
           Start practicing <Icon name="arrow" size={15} />
         </button>
       </div>
+
+      <section className="card hiw-section" aria-labelledby="hiw-section-h">
+        <div className="hiw-section-head">
+          <h3 id="hiw-section-h">How a round works</h3>
+          <p>A miniature of the app: a question is posed, you answer, the answer is scored, the difficulty adapts and the next question follows.</p>
+        </div>
+        <HowItWorksScene />
+      </section>
     </Shell>
   );
 }

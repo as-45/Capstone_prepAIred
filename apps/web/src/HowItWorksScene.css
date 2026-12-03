@@ -1,0 +1,187 @@
+/* How-it-works cartoon: one 24 s CSS loop. Base (non-animated) styles are a
+   sensible still frame (question 1 + spoken answer) used when motion is reduced. */
+.hiw {
+  --T: 24s;
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: 'DM Sans', sans-serif;
+  overflow: visible;
+}
+.hiw * { transform-box: fill-box; }
+
+.hiw-bg { fill: var(--surface-2); stroke: var(--border); }
+.hiw-stroke { stroke: var(--text-3); stroke-width: 3; stroke-linecap: round; }
+.hiw-name { fill: var(--text-2); font-size: 15px; font-weight: 600; text-anchor: middle; }
+
+/* HUD */
+.hiw-hud-label { fill: var(--text-3); font-size: 13px; font-weight: 600; }
+.hiw-pip { fill: none; stroke: var(--text-3); stroke-opacity: .5; stroke-width: 1.5; }
+.hiw-pip.on { fill: var(--accent); stroke: var(--accent); stroke-opacity: 1; }
+.hiw-pip3 { opacity: 0; animation: hiw-pip3 var(--T) linear infinite; transform-origin: 50% 100%; }
+
+/* interviewer */
+.hiw-bot { animation: hiw-bob 3.2s ease-in-out infinite; }
+.hiw-bot-head, .hiw-bot-body { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
+.hiw-bot-face { fill: var(--bg); }
+.hiw-bot-eye, .hiw-bot-mouth { fill: var(--accent); }
+.hiw-antenna { fill: var(--accent-2); animation: hiw-pulse 1.6s ease-in-out infinite; transform-origin: center; }
+.hiw-blink { transform-origin: center; animation: hiw-blink 4.2s infinite; }
+.hiw-blink-2 { animation-duration: 5.3s; animation-delay: -1.7s; }
+.hiw-bot-talk { opacity: 0; animation: hiw-bot-talk var(--T) linear infinite; }
+.hiw-bot-mouth, .hiw-cand-mouth { transform-origin: center; animation: hiw-mouth .22s ease-in-out infinite alternate; }
+
+/* candidate */
+.hiw-cand { animation: hiw-bob 3.8s ease-in-out infinite; animation-delay: -1.1s; }
+.hiw-hoodie { fill: var(--accent-2); }
+.hiw-arm { fill: none; stroke: var(--accent-2); stroke-width: 15; stroke-linecap: round; }
+.hiw-cand-talk { opacity: 0; animation: hiw-cand-talk var(--T) linear infinite; }
+.hiw-desk { fill: var(--text-3); opacity: .35; }
+.hiw-laptop { fill: var(--surface); stroke: var(--text-3); stroke-width: 2; }
+.hiw-laptop-glow { fill: var(--accent); opacity: 0; animation: hiw-typing var(--T) linear infinite; }
+.hiw-laptop-logo { fill: var(--text-3); opacity: .6; }
+.hiw-voice { opacity: 0; animation: hiw-cand-talk var(--T) linear infinite; }
+.hiw-wave { fill: var(--accent-2); transform-origin: center; animation: hiw-wave .5s ease-in-out infinite alternate; }
+
+/* bubbles and cards */
+.hiw-bubble { fill: var(--bg); stroke: var(--accent); stroke-width: 1.5; }
+.hiw-bubble-2 { stroke: var(--accent-3, var(--accent)); }
+.hiw-bubble-ans { stroke: var(--accent-2); }
+.hiw-tag { fill: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .02em; }
+.hiw-tag-2 { fill: var(--accent-2); }
+.hiw-q2 .hiw-tag { fill: var(--accent-3, var(--accent)); }
+.hiw-q { fill: var(--text); font-size: 18px; font-weight: 600; font-family: 'Syne', sans-serif; }
+.hiw-a { fill: var(--text-2); font-size: 15px; font-style: italic; }
+.hiw-card { fill: var(--bg); stroke: var(--border); stroke-width: 1.5; }
+.hiw-card-title { fill: var(--text); font-size: 15px; font-weight: 700; font-family: 'Syne', sans-serif; }
+.hiw-sub { fill: var(--text-3); font-size: 12.5px; }
+.hiw-row { fill: var(--text-2); font-size: 13px; }
+.hiw-track { fill: var(--text-3); opacity: .2; }
+.hiw-fill { fill: var(--accent); transform-origin: 0% 50%; animation: hiw-fill var(--T) ease-out infinite both; }
+.hiw-ok { fill: var(--success); fill-opacity: .14; stroke: var(--success); stroke-width: 1.2; }
+.hiw-ok-text { fill: var(--success); font-size: 13px; font-weight: 700; text-anchor: middle; }
+.hiw-opt { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.5; }
+.hiw-opt-text { fill: var(--text-2); font-size: 14px; font-weight: 600; text-anchor: middle; }
+.hiw-opt-pick { fill: var(--accent); fill-opacity: .18; stroke: none; opacity: 0; animation: hiw-pick var(--T) linear infinite; }
+.hiw-selector { fill: none; stroke: var(--accent); stroke-width: 2.5; opacity: 0; animation: hiw-selector var(--T) ease-in-out infinite; }
+.hiw-level { fill: var(--accent); font-size: 15px; font-weight: 800; text-anchor: middle; font-family: 'Syne', sans-serif; opacity: 0; animation: hiw-pick var(--T) linear infinite; }
+.hiw-editor { fill: #0f1513; stroke: rgba(255,255,255,.12); stroke-width: 1.5; }
+.hiw-file { fill: #8b9892; font-size: 12px; font-family: 'JetBrains Mono', monospace; }
+.hiw-mono { fill: #d9e4de; font-size: 13px; font-family: 'JetBrains Mono', monospace; white-space: pre; font-variant-ligatures: none; }
+
+/* phase visibility (default = reduced-motion still frame) */
+.hiw-q1 { transform-origin: 0% 100%; animation: hiw-q1 var(--T) cubic-bezier(.3,1.4,.5,1) infinite; }
+.hiw-q2 { opacity: 0; transform-origin: 0% 100%; animation: hiw-q2 var(--T) cubic-bezier(.3,1.4,.5,1) infinite; }
+.hiw-ans { animation: hiw-ans var(--T) ease-out infinite; }
+.hiw-score { opacity: 0; animation: hiw-score var(--T) ease-out infinite; }
+.hiw-adapt { opacity: 0; animation: hiw-adapt var(--T) ease-out infinite; }
+.hiw-code { opacity: 0; animation: hiw-code var(--T) ease-out infinite; }
+.hiw-chip { opacity: 0; transform-origin: center; animation: hiw-chip var(--T) cubic-bezier(.3,1.5,.5,1) infinite; }
+.hiw-run { opacity: 0; transform-origin: center; animation: hiw-run var(--T) cubic-bezier(.3,1.5,.5,1) infinite; }
+
+/* typewriter reveals */
+.hiw-q1-text { animation: hiw-q1-text var(--T) linear infinite; }
+.hiw-q2-text { animation: hiw-q2-text var(--T) linear infinite; }
+.hiw-ans-1 { animation: hiw-ans-1 var(--T) linear infinite; }
+.hiw-ans-2 { animation: hiw-ans-2 var(--T) linear infinite; }
+.hiw-code-line { clip-path: inset(0 100% 0 0); animation: hiw-code-line var(--T) linear infinite both; }
+
+/* timeline */
+.hiw-line { stroke: var(--text-3); stroke-opacity: .3; stroke-width: 3; stroke-linecap: round; }
+.hiw-line-fill { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; transform-origin: 0% 50%; animation: hiw-progress var(--T) linear infinite; }
+.hiw-dot { fill: var(--surface); stroke: var(--text-3); stroke-opacity: .5; stroke-width: 2; }
+.hiw-dot-active { fill: var(--accent); filter: drop-shadow(0 0 6px var(--accent)); }
+.hiw-dot-num { fill: var(--text-2); font-size: 13px; font-weight: 800; text-anchor: middle; }
+.hiw-dot-num.on { fill: var(--bg); }
+.hiw-step { fill: var(--text-2); font-size: 13.5px; font-weight: 600; text-anchor: middle; }
+.hiw-dot-on { opacity: 0; transform-origin: center; }
+.hiw-s1 { animation: hiw-s1 var(--T) linear infinite; }
+.hiw-s2 { animation: hiw-s2 var(--T) linear infinite; }
+.hiw-s3 { animation: hiw-s3 var(--T) linear infinite; }
+.hiw-s4 { animation: hiw-s4 var(--T) linear infinite; }
+.hiw-s5 { animation: hiw-s5 var(--T) linear infinite; }
+
+/* ── keyframes (percent of the 24 s loop) ──
+   1 ask 2–16 · 2 answer 16–36 · 3 score 36–54 · 4 adapt 54–68 · 5 next 68–97 */
+@keyframes hiw-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes hiw-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.3); opacity: .6; } }
+@keyframes hiw-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+@keyframes hiw-mouth { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
+@keyframes hiw-wave { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
+
+@keyframes hiw-bot-talk { 0%, 5% { opacity: 0; } 6%, 14% { opacity: 1; } 15%, 70% { opacity: 0; } 71%, 78% { opacity: 1; } 79%, 100% { opacity: 0; } }
+@keyframes hiw-cand-talk { 0%, 17% { opacity: 0; } 18%, 34% { opacity: 1; } 35.5%, 100% { opacity: 0; } }
+@keyframes hiw-typing { 0%, 75% { opacity: 0; } 77%, 90% { opacity: .35; } 93%, 100% { opacity: 0; } }
+
+@keyframes hiw-q1 {
+  0%, 3% { opacity: 0; transform: scale(.85); }
+  6%, 65% { opacity: 1; transform: scale(1); }
+  67.5%, 100% { opacity: 0; transform: scale(.95); }
+}
+@keyframes hiw-q1-text { 0%, 6% { clip-path: inset(0 100% 0 0); } 14%, 100% { clip-path: inset(0 0 0 0); } }
+@keyframes hiw-q2 {
+  0%, 68% { opacity: 0; transform: scale(.85); }
+  71%, 95.5% { opacity: 1; transform: scale(1); }
+  98%, 100% { opacity: 0; transform: scale(.95); }
+}
+@keyframes hiw-q2-text { 0%, 71% { clip-path: inset(0 100% 0 0); } 78%, 100% { clip-path: inset(0 0 0 0); } }
+
+@keyframes hiw-ans {
+  0%, 16.5% { opacity: 0; transform: translateY(10px); }
+  18.5%, 35% { opacity: 1; transform: translateY(0); }
+  37%, 100% { opacity: 0; transform: translateY(-6px); }
+}
+@keyframes hiw-ans-1 { 0%, 19% { clip-path: inset(0 100% 0 0); } 26.5%, 100% { clip-path: inset(0 0 0 0); } }
+@keyframes hiw-ans-2 { 0%, 26.5% { clip-path: inset(0 100% 0 0); } 34%, 100% { clip-path: inset(0 0 0 0); } }
+
+@keyframes hiw-score {
+  0%, 37% { opacity: 0; transform: translateY(10px); }
+  39%, 53% { opacity: 1; transform: translateY(0); }
+  55%, 100% { opacity: 0; transform: translateY(-6px); }
+}
+@keyframes hiw-fill { 0%, 39.5% { transform: scaleX(0); } 45%, 100% { transform: scaleX(1); } }
+@keyframes hiw-chip { 0%, 46.5% { opacity: 0; transform: scale(.7); } 48.5%, 100% { opacity: 1; transform: scale(1); } }
+
+@keyframes hiw-adapt {
+  0%, 55% { opacity: 0; transform: translateY(10px); }
+  57%, 67% { opacity: 1; transform: translateY(0); }
+  69%, 100% { opacity: 0; transform: translateY(-6px); }
+}
+@keyframes hiw-selector {
+  0%, 57.5% { opacity: 0; transform: translateX(0); }
+  58.5% { opacity: 1; transform: translateX(0); }
+  60%, 61% { opacity: 1; transform: translateX(130px); }
+  62.5%, 100% { opacity: 1; transform: translateX(260px); }
+}
+@keyframes hiw-pick { 0%, 62.5% { opacity: 0; } 64%, 100% { opacity: 1; } }
+@keyframes hiw-pip3 { 0%, 63% { opacity: 0; transform: scaleY(0); } 65%, 96% { opacity: 1; transform: scaleY(1); } 99%, 100% { opacity: 0; transform: scaleY(1); } }
+
+@keyframes hiw-code {
+  0%, 73% { opacity: 0; transform: translateY(10px); }
+  75.5%, 95.5% { opacity: 1; transform: translateY(0); }
+  98%, 100% { opacity: 0; transform: translateY(-6px); }
+}
+@keyframes hiw-code-line { 0%, 77% { clip-path: inset(0 100% 0 0); } 80%, 100% { clip-path: inset(0 0 0 0); } }
+@keyframes hiw-run { 0%, 88% { opacity: 0; transform: scale(.7); } 90%, 100% { opacity: 1; transform: scale(1); } }
+
+@keyframes hiw-progress { 0% { transform: scaleX(0); } 96% { transform: scaleX(1); } 98%, 100% { transform: scaleX(1); opacity: 0; } }
+@keyframes hiw-s1 { 0%, 1% { opacity: 0; transform: scale(.6); } 2.5%, 15.5% { opacity: 1; transform: scale(1); } 17%, 100% { opacity: 0; } }
+@keyframes hiw-s2 { 0%, 16% { opacity: 0; transform: scale(.6); } 17.5%, 35.5% { opacity: 1; transform: scale(1); } 37%, 100% { opacity: 0; } }
+@keyframes hiw-s3 { 0%, 36% { opacity: 0; transform: scale(.6); } 37.5%, 53.5% { opacity: 1; transform: scale(1); } 55%, 100% { opacity: 0; } }
+@keyframes hiw-s4 { 0%, 54% { opacity: 0; transform: scale(.6); } 55.5%, 67.5% { opacity: 1; transform: scale(1); } 69%, 100% { opacity: 0; } }
+@keyframes hiw-s5 { 0%, 68% { opacity: 0; transform: scale(.6); } 69.5%, 96% { opacity: 1; transform: scale(1); } 98%, 100% { opacity: 0; } }
+
+/* section wrapper on the Who-it's-for page */
+.hiw-section { padding: 22px 22px 18px; margin-top: 20px; overflow: hidden; }
+.hiw-section-head { margin-bottom: 14px; }
+.hiw-section-head h3 { margin-bottom: 4px; }
+.hiw-section-head p { margin: 0; color: var(--text-2); font-size: 13.5px; }
+@media (max-width: 720px) {
+  .hiw-section { padding: 16px 12px 12px; }
+}
+
+/* reduced motion: a still frame (question 1 + spoken answer, step 1 lit) */
+@media (prefers-reduced-motion: reduce) {
+  .hiw, .hiw * { animation: none !important; }
+  .hiw-s1 { opacity: 1; }
+}
