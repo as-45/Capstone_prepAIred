@@ -64,8 +64,27 @@ def test_qwen_prompt_and_fallback_are_followup_aware():
     assert "FOLLOW-UP CONTEXT" in prompt and "pointer arithmetic" in prompt and FU_Q["parent_question_text"] in prompt
     res = _synthesize_structured_feedback(req)
     assert "This follow-up probed pointer arithmetic" in res.narrative_feedback
-    assert res.actionable_improvements[0].startswith("Go back to element size scaling")
+    tips = res.actionable_improvements
+    assert tips[0].startswith("Go back to pointer arithmetic") and tips[1].startswith("Go back to element size scaling")
     assert res.final_score == 0.45
+
+    # a target the evaluator recorded as covered gets no "go back to" tip
+    covered = req.model_copy(update={"structured_evaluation": {**req.structured_evaluation,
+                                                              "correct_claims": ["pointer arithmetic"]}})
+    tips2 = _synthesize_structured_feedback(covered).actionable_improvements
+    assert not any(t.startswith("Go back to pointer arithmetic") for t in tips2)
+    assert tips2[0].startswith("Go back to element size scaling")
+
+
+def test_long_targets_are_shortened_for_display(monkeypatch):
+    long_t = ("A dangling pointer is not a memory leak — a leak is unreleased memory; a dangling pointer is a "
+              "reference to already-released memory")
+    q = {**FU_Q, "target_concepts": [long_t]}
+    out = _run(q, monkeypatch)
+    assert out["followup_context"]["target_concepts"] == [long_t]          # full text kept
+    assert out["followup_context"]["target_labels"] == ["A dangling pointer is not a memory leak"]
+    assert "probed A dangling pointer is not a memory leak from" in out["narrative_feedback"]
+    assert "reference to already-released" not in out["how_to_answer"]
 
     plain = FeedbackRequest(question_text="Q", structured_evaluation={"final_score": 0.45, "grade": "Average"})
     assert "FOLLOW-UP CONTEXT" not in _build_feedback_prompt(plain)

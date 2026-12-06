@@ -256,6 +256,7 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
   // follow-up was probing and why. Display only.
   const fu = feedback.followup_context && typeof feedback.followup_context === "object" ? feedback.followup_context : null;
   const fuTargets = Array.isArray(fu?.target_concepts) ? fu.target_concepts.filter(Boolean) : [];
+  const fuLabels = Array.isArray(fu?.target_labels) && fu.target_labels.length === fuTargets.length ? fu.target_labels : fuTargets;
   const fuReason = typeof fu?.reason === "string" ? fu.reason.trim() : "";
   const fuParent = typeof fu?.parent_question_text === "string" ? fu.parent_question_text.trim() : "";
   const showFollowup = Boolean(fu && (fuTargets.length || fuReason || fuParent));
@@ -341,7 +342,7 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
             <div className="fc-followup-line">
               <span className="fc-followup-key">What it was probing:</span>
               <div className="fc-pills" style={{ marginTop: 6 }}>
-                {fuTargets.map((t, i) => <span key={i} className="badge badge-accent">{t}</span>)}
+                {fuTargets.map((t, i) => <span key={i} className="badge badge-accent" title={t}>{fuLabels[i]}</span>)}
               </div>
             </div>
           )}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Login from "./Login";
 import Dashboard from "./Dashboard";
 import WeaknessMap from "./WeaknessMap";
@@ -55,7 +55,14 @@ export default function App() {
   }, [theme]);
 
   // Keep the signed-in candidate across reloads so the dashboard is the home screen.
+  // Latest candidate, readable synchronously: Login calls setCandidate() and then
+  // navigate("dashboard") in the same tick, before a re-render, so navigate must
+  // not rely on the (still signed-out) `candidate` captured by its closure.
+  const candidateRef = useRef(candidate);
+  candidateRef.current = candidate;
+
   const setCandidate = useCallback((value) => {
+    candidateRef.current = value;
     setCandidateState(value);
     try {
       if (value && value.id) localStorage.setItem(CANDIDATE_KEY, JSON.stringify(value));
@@ -75,7 +82,7 @@ export default function App() {
     // Same routing logic as before; only wrapped in a View Transition (when the
     // browser supports it) so the page change animates instead of jumping.
     withViewTransition(() => {
-      if (!candidate && ["dashboard", "weakness", "analytics", "bookmarks", "achievements"].includes(p)) {
+      if (!candidateRef.current && ["dashboard", "weakness", "analytics", "bookmarks", "achievements"].includes(p)) {
         setPage("login");
         return;
       }

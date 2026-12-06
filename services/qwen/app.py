@@ -553,6 +553,17 @@ class FeedbackRequest(BaseModel):
     target_concepts: list[str] = Field(default_factory=list)
 
 
+def _short_concept(text: str, limit: int = 70, first_clause: bool = True) -> str:
+    """Short display label: (optionally) the first clause, then cut at a word boundary."""
+    t = " ".join(str(text or "").split())
+    for sep in ((" — ", " -- ", ": ", "; ") if first_clause else ()):
+        if sep in t:
+            t = t.split(sep, 1)[0]
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+    return t
+
+
 def _followup_targets(req: "FeedbackRequest") -> list[str]:
     """Non-empty, de-duplicated follow-up target concepts (max 4)."""
     out: list[str] = []
@@ -1209,8 +1220,10 @@ def _synthesize_structured_feedback(req: FeedbackRequest) -> FeedbackResponse:
         targets = _followup_targets(req)
         missing_low = {str(m).strip().lower() for m in missing_concepts}
         if targets:
-            target_str = ", ".join(targets)
-            still_open = [t for t in targets if t.strip().lower() in missing_low]
+            target_str = ", ".join(_short_concept(t) for t in targets)
+            covered_low = {str(c).strip().lower() for c in correct_claims}
+            still_open = [_short_concept(t) for t in targets
+                          if t.strip().lower() in missing_low or t.strip().lower() not in covered_low]
             focus = (
                 f"This follow-up probed {target_str}"
                 + (f", which your answer to the original question (\"{req.parent_question_text[:90]}\") left open. " if req.parent_question_text else ". ")
@@ -1222,13 +1235,13 @@ def _synthesize_structured_feedback(req: FeedbackRequest) -> FeedbackResponse:
             target_tips = [
                 f"Go back to {t}: explain how it works and why it matters for the original question, "
                 f"not just its name -- this is exactly what the follow-up was checking."
-                for t in (still_open or targets)[:2]
+                for t in still_open[:2]
             ]
             actionable = target_tips + [a for a in actionable if a not in target_tips]
         else:
             focus = "This follow-up probed a gap left by your original answer. "
         if req.followup_reason:
-            focus += f"Why it was asked: {req.followup_reason.strip().rstrip('.')}. "
+            focus += f"Why it was asked: {_short_concept(req.followup_reason, 160, first_clause=False).rstrip('.')}. "
         narrative = focus + narrative
 
     return FeedbackResponse(

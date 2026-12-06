@@ -225,7 +225,7 @@ class FeedbackAgent:
         fu_ctx = _followup_context(question)
         fu_display = None
         if fu_ctx:
-            fu_display = {k: fu_ctx[k] for k in ("parent_question_text", "reason", "target_concepts")}
+            fu_display = {k: fu_ctx[k] for k in ("parent_question_text", "reason", "target_concepts", "target_labels")}
 
         if qwen_res:
             return {
@@ -268,12 +268,14 @@ class FeedbackAgent:
         stronger_guide = "Explain invariants, step-by-step logic, and complexity trade-offs clearly."
         improvements = [f"Cover missing concept: {m}" for m in missing_concepts[:3]]
         if fu_ctx:
-            targets = fu_ctx["target_concepts"]
-            target_str = ", ".join(targets) if targets else "the gap left by your original answer"
+            labels = fu_ctx["target_labels"]
+            target_str = ", ".join(labels) if labels else "the gap left by your original answer"
+            covered_low = {str(c).strip().lower() for c in covered_concepts}
+            open_labels = [l for t, l in zip(fu_ctx["target_concepts"], labels) if t.strip().lower() not in covered_low]
             parent_q = fu_ctx["parent_question_text"]
             lead = f"This follow-up probed {target_str}" + (f' from the original question ("{parent_q[:90]}")' if parent_q else "") + ". "
             if fu_ctx["reason"]:
-                lead += f"Why it was asked: {fu_ctx['reason'].strip().rstrip('.')}. "
+                lead += f"Why it was asked: {_short_concept(fu_ctx['reason'], 160, first_clause=False).rstrip('.')}. "
             deterministic_justification = lead + deterministic_justification
             how_to_answer = (
                 f"A strong answer to this follow-up explains {target_str} directly: what it is, how it works step by step, "
@@ -285,7 +287,7 @@ class FeedbackAgent:
             )
             improvements = [
                 f"Go back to {t}: explain how it works and why it matters for the original question, not just its name."
-                for t in targets[:2]
+                for t in open_labels[:2]
             ] + improvements
 
         if attempt_number > 1 and comparison:
@@ -912,6 +914,17 @@ def _is_followup_question(question: dict) -> bool:
     )
 
 
+def _short_concept(text: str, limit: int = 70, first_clause: bool = True) -> str:
+    """Short display label: (optionally) the first clause, then cut at a word boundary."""
+    t = " ".join(str(text or "").split())
+    for sep in ((" — ", " -- ", ": ", "; ") if first_clause else ()):
+        if sep in t:
+            t = t.split(sep, 1)[0]
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+    return t
+
+
 def _followup_context(question: dict) -> Optional[dict]:
     """Display/prompt context for a follow-up question, or None for a primary question.
 
@@ -929,6 +942,7 @@ def _followup_context(question: dict) -> Optional[dict]:
         "parent_answer": str(q.get("parent_answer", "") or ""),
         "reason": str(q.get("reason", "") or ""),
         "target_concepts": targets,
+        "target_labels": [_short_concept(t) for t in targets],
     }
 
 
