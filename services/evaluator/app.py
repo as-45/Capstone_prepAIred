@@ -1,5 +1,3 @@
-#claude code
-# final from claude
 # ======================================================================================================
 # PrepAIred — Final Evaluator
 # Best tuned params: semantic=0.24, concept=0.43, reasoning=0.33, threshold=0.36, bonus=0.03, penalty=0.05
@@ -11,7 +9,6 @@
 import json
 import re
 import numpy as np
-import math
 import pickle
 from collections import defaultdict
 from pathlib import Path

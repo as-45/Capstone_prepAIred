@@ -25,12 +25,6 @@ const GRADE_BAND = {
   F: { label: "Needs work", tone: "danger" },
 };
 
-const TREND_META = {
-  improving: { icon: "↑", color: "var(--success)", label: "Improving" },
-  declining:  { icon: "↓", color: "var(--danger)",  label: "Declining"  },
-  stable:     { icon: "→", color: "var(--warn)",    label: "Stable"     },
-};
-
 /**
  * Strips redundant improvement tips that merely re-state missing concepts.
  * E.g., if missing_concepts includes "single pass iteration", advice like

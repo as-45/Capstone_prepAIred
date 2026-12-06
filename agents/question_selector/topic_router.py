@@ -32,8 +32,8 @@ reusing or overloading the difficulty ones.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Sequence
 
 from agents.evidence.concept_evidence import (
     DEMONSTRATED,

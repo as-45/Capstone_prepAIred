@@ -24,7 +24,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from agents.coding_executor.coding_executor import DockerCSandbox, evaluate_c_submission
+from agents.coding_executor.coding_executor import DockerCSandbox
 from agents.orchestrator.interview_orchestrator import InterviewOrchestrator
 from agents.strategy.hybrid_orchestrator import HybridOrchestrator, build_rl_observation
 from rl.env.interview_env import InterviewEnv

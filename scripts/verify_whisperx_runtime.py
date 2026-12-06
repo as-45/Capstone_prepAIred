@@ -8,12 +8,10 @@ Authoritatively validates:
 4. Clean separation between WhisperX authoritative STT and DSP recovery fallback.
 """
 
-import os
 import sys
 import tempfile
 import wave
 import struct
-import json
 from pathlib import Path
 import numpy as np
 

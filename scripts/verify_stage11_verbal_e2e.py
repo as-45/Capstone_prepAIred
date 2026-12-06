@@ -19,8 +19,6 @@ Performs Stage 11.2 Verification:
 import asyncio
 import io
 import json
-import math
-import os
 import pickle
 import sys
 from pathlib import Path
@@ -31,8 +29,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from agents.audio.transcriber import transcribe_and_align
-from agents.strategy.hybrid_orchestrator import HybridOrchestrator, build_rl_observation, ACTION_MAP
+from agents.strategy.hybrid_orchestrator import HybridOrchestrator
 from agents.orchestrator.interview_orchestrator import InterviewOrchestrator
 from apps.backend.main import app, select_questions, QUESTION_BANK
 from agents.timing.timer import QuestionTimer

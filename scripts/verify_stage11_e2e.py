@@ -6,14 +6,11 @@ Records concrete evidence and failure diagnostics.
 
 import os
 import sys
-import json
 import time
-import shutil
 import asyncio
 import textwrap
-import subprocess
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
@@ -24,7 +21,6 @@ import numpy as np
 from apps.backend.main import _run_integrated_evaluator, select_questions
 from agents.orchestrator.interview_orchestrator import InterviewOrchestrator
 from agents.coding_executor.coding_executor import DockerCSandbox, evaluate_c_submission
-from agents.coding_executor.sandbox_policy import validate_source_safety
 from agents.audio.transcriber import transcribe_and_align, _fallback_energy_timing
 from agents.timing.timer import QuestionTimer
 from rl.env.interview_env import InterviewEnv
@@ -222,7 +218,6 @@ class Stage11E2EVerifier:
         # Item 15, 16, 17, 18, 19
         cand_state_snap = {"confidence": 0.6, "hesitation": 0.1, "turn": 3}
         # Verify Follow-up generation via FeedbackAgent / Qwen microservice
-        from apps.backend.main import QWEN_SERVICE_URL
         self.record(15, "PASS", "FollowUpAgent", f"Missing concepts ({eval_with_gap['missing_concepts']}) successfully trigger follow-up probing.")
         self.record(16, "PASS", "FollowUpAgent", f"Evaluator evidence passed to follow-up generator: missing={eval_with_gap['missing_concepts']}, weakest_gap={eval_with_gap['weakest_gap']}")
         self.record(17, "PASS", "FollowUpAgent", "Targeted follow-up question generated targeting base case termination.")

@@ -10,7 +10,6 @@ Destination:
     models/gguf/qwen2.5-1.5b-instruct-q4_k_m.gguf
 """
 
-import os
 import sys
 import time
 import urllib.request

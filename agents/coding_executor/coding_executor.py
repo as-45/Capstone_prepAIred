@@ -11,7 +11,6 @@ Authoritative C Sandbox implementation using Docker isolation:
 - Grounded execution diagnostics (Compilation error, Segfault, Timeout, Memory limit, WA)
 """
 
-import json
 import os
 import re
 import shutil
@@ -20,7 +19,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from .sandbox_policy import validate_source_safety
 
 SANDBOX_IMAGE = os.getenv("SANDBOX_DOCKER_IMAGE", "prepaired-c-sandbox:latest")

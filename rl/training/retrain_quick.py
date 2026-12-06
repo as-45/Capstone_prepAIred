@@ -15,7 +15,6 @@ sys.path.insert(0, str(REPO_ROOT))            # repo root
 import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
-from stable_baselines3.common.callbacks import EvalCallback
 
 from interview_env import InterviewEnv
 

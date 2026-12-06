@@ -21,12 +21,9 @@ Run with:
     python scripts/verify_live_browser_flow.py
 """
 
-import os
 import sys
-import time
 import json
 import asyncio
-import subprocess
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -79,7 +76,7 @@ async def test_full_browser_live_lifecycle():
 
     # Step 2: Test User Login API
     print("\n[STEP 2] Simulating User Login (POST /api/login)...")
-    from apps.backend.main import CANDIDATES, SESSIONS, REPORTS, app
+    from apps.backend.main import SESSIONS, REPORTS, app
     from httpx import AsyncClient, ASGITransport
 
     transport = ASGITransport(app=app)
