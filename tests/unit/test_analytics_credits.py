@@ -155,3 +155,55 @@ def test_build_dashboard_reports_real_persisted_credits(tmp_path):
     dash = build_dashboard(cid, qlookup={}, db_path=db_file)
     assert dash["totals"]["credits_earned"] == 5.0
     assert dash["totals"]["max_possible_credits"] == 5.0
+
+
+# ─── D. Session-wise dashboard credits, level and topic-set grouping ──────
+
+from services.storage.analytics import credit_level  # noqa: E402
+
+
+def test_credit_level_thresholds_scale_with_session_max():
+    small = credit_level(4.0, 10.0)   # 2 questions selected
+    big = credit_level(4.0, 25.0)     # 5 questions selected
+    assert [t["min_credits"] for t in small["thresholds"]] == [0.0, 4.0, 7.5]
+    assert [t["min_credits"] for t in big["thresholds"]] == [0.0, 10.0, 18.75]
+    assert small["level"] == "Medium" and big["level"] == "Beginner"
+    assert credit_level(18.75, 25.0)["level"] == "Pro"
+    assert credit_level(0.0, 0.0)["level"] is None  # no session -> no level
+
+
+def _answered(cid, sid, qid, ts, db_file, score=0.92):
+    save_attempt({
+        "candidate_id": cid, "session_id": sid, "question_id": qid, "attempt_type": "primary",
+        "answer_type": "verbal", "raw_score": score, "validated_score": score,
+        "missing_concepts": [], "incorrect_claims": [], "weakest_gap": "", "created_at": ts,
+    }, db_path=db_file)
+
+
+def test_dashboard_shows_previous_session_credits_and_topic_groups(tmp_path):
+    db_file = tmp_path / "session_credits.db"
+    init_db(db_file)
+    cid = get_or_create_candidate("sess_credits@example.com", "Tester", db_path=db_file)["id"]
+
+    new = build_dashboard(cid, qlookup={}, db_path=db_file)
+    assert new["last_session_credits"]["credits_earned"] == 0.0
+    assert new["last_session_credits"]["level"] is None
+
+    for sid, topics, ts in (("s1", ["hashing", "arrays_algo"], "2026-11-20T10:00:00Z"),
+                            ("s2", ["trees"], "2026-11-21T10:00:00Z"),
+                            ("s3", ["arrays_algo", "hashing"], "2026-11-22T10:00:00Z")):
+        save_session({"id": sid, "candidate_id": cid, "status": "completed", "dsa_topics": topics, "c_topics": [],
+                      "num_questions": 5, "created_at": ts}, db_path=db_file)
+    _answered(cid, "s1", "q0", "2026-11-20T10:05:00Z", db_file)
+    _answered(cid, "s2", "q1", "2026-11-21T10:05:00Z", db_file, score=0.2)
+    for i, q in enumerate(("q2", "q3", "q4", "q5")):
+        _answered(cid, "s3", q, f"2026-11-22T10:0{i + 1}:00Z", db_file)
+
+    dash = build_dashboard(cid, qlookup={}, db_path=db_file)
+    last = dash["last_session_credits"]
+    assert last["session_id"] == "s3"
+    assert last["credits_earned"] == 20.0 and last["max_credits"] == 25.0  # 5 selected x 5
+    assert last["level"] == "Pro"                                          # 20 >= 0.75 x 25
+    keys = [p["topic_key"] for p in dash["credit_trend"]]
+    assert keys == ["arrays_algo|hashing", "trees", "arrays_algo|hashing"]  # same set, any order
+    assert dash["totals"]["credits_earned"] == 25.0  # lifetime total (XP) unchanged

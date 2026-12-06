@@ -14,6 +14,7 @@ import {
 } from "./ui";
 import StreakCalendar from "./StreakCalendar";
 import plannerCalendarImg from "./assets/planner-calendar.png";
+import { C_TOPICS, DSA_TOPICS } from "./TopicSelector";
 import "./Dashboard.css";
 
 const GOAL_KEY = (cid) => `prepaired.goal.${cid}`;
@@ -60,6 +61,11 @@ export function weakAreaTargets(data) {
   });
   return { topics: topics.slice(0, 4), questionIds: questionIds.slice(0, 4) };
 }
+
+const TOPIC_LABEL = Object.fromEntries([...C_TOPICS, ...DSA_TOPICS].map((t) => [t.id, t.label]));
+const topicName = (id) => TOPIC_LABEL[id] || String(id).replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+const topicSetLabel = (topics) => (topics && topics.length ? topics.map(topicName).join(" + ") : "No topics recorded");
+const CREDIT_LEVEL_TONE = { Beginner: "warn", Medium: "accent", Pro: "success" };
 
 function Kpi({ icon, label, value, suffix = "", decimals = 0, sub, children }) {
   const isNumeric = typeof value === "number" && !Number.isNaN(value);
@@ -202,11 +208,38 @@ export default function Dashboard({ navigate }) {
   // above the highest session's earned credits) -- credits are an unbounded
   // count, not a 0..1 ratio like the score trend, so they need their own scale.
   // A multiple of 4 keeps every quarter-tick (0/25/50/75/100%) a whole number.
+  // Session-wise credits for the KPI: the most recent answered session (0 for a
+  // new candidate), with a Beginner/Medium/Pro level whose thresholds the
+  // backend derives from that session's own maximum (5 x questions selected).
+  const lastCredits = data?.last_session_credits || { credits_earned: 0, max_credits: 0, session_id: null, level: null, thresholds: [] };
+
+  // Credit-trend filter: "all" or one exact set of topics. Sessions that chose
+  // the same set of topics (in any order) are grouped under one entry.
+  const [creditTopicKey, setCreditTopicKey] = useState("all");
+  const creditTopicOptions = useMemo(() => {
+    const groups = new Map();
+    for (const p of data?.credit_trend || []) {
+      const key = p.topic_key ?? (p.topics || []).join("|");
+      const g = groups.get(key) || { key, topics: p.topics || [], count: 0 };
+      g.count += 1;
+      groups.set(key, g);
+    }
+    return [...groups.values()];
+  }, [data]);
+  const creditPoints = useMemo(() => {
+    const all = (data?.credit_trend || []).map((p, i) => ({ ...p, n: i + 1 }));
+    if (creditTopicKey === "all") return all;
+    return all.filter((p) => (p.topic_key ?? (p.topics || []).join("|")) === creditTopicKey);
+  }, [data, creditTopicKey]);
+  useEffect(() => {
+    if (creditTopicKey !== "all" && !creditTopicOptions.some((o) => o.key === creditTopicKey)) setCreditTopicKey("all");
+  }, [creditTopicOptions, creditTopicKey]);
+
   const creditYMax = useMemo(() => {
-    const vals = (data?.credit_trend || []).map((p) => p.credits_earned || 0);
+    const vals = creditPoints.map((p) => Math.max(p.credits_earned || 0, p.session_max_credits || 0));
     const max = vals.length ? Math.max(...vals) : 0;
     return Math.max(4, Math.ceil(max / 4) * 4);
-  }, [data]);
+  }, [creditPoints]);
 
   const targets = useMemo(() => weakAreaTargets(data), [data]);
   const canPractice = targets.topics.length > 0;
@@ -344,18 +377,20 @@ export default function Dashboard({ navigate }) {
             </div>
             <div className="fade-up stagger-4">
               <Kpi icon="target" label="Credits earned"
-                value={data.totals.credits_earned ?? 0} decimals={1}
-                sub={(() => {
-                  const earned = data.totals.credits_earned ?? 0;
-                  // max_possible_credits is always 5 * number of eligible questions
-                  // asked across the candidate's history (see _compute_credits_totals).
-                  const max = data.totals.max_possible_credits ?? 0;
-                  const remaining = Math.max(0, Math.round((max - earned) * 10) / 10);
-                  return remaining > 0
-                    ? `${formatCredits(remaining)} credit${remaining === 1 ? "" : "s"} away from max (${formatCredits(max)})`
-                    : max > 0 ? `Max possible credits reached (${formatCredits(max)})` : "Answer questions to start earning credits";
-                })()}>
-                <Sparkline values={(data.credit_trend || []).map((p) => p.credits_earned)} color="var(--accent-2)" />
+                value={lastCredits.credits_earned ?? 0} decimals={1}
+                sub={lastCredits.session_id
+                  ? `Last session: of ${formatCredits(lastCredits.max_credits)} possible`
+                    + (lastCredits.questions_selected ? ` (${lastCredits.questions_selected} questions × 5)` : "")
+                  : "No session yet. Credits from your latest session appear here."}>
+                {lastCredits.level && (
+                  <div className="credit-level" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
+                    <Badge tone={CREDIT_LEVEL_TONE[lastCredits.level] || "neutral"}>{lastCredits.level}</Badge>
+                    <span className="small faint">
+                      {(lastCredits.thresholds || []).filter((t) => t.min_credits > 0)
+                        .map((t) => `${t.level} from ${formatCredits(t.min_credits)}`).join(" · ")}
+                    </span>
+                  </div>
+                )}
               </Kpi>
             </div>
           </div>
@@ -415,6 +450,15 @@ export default function Dashboard({ navigate }) {
                 <h3 id="credit-trend-h">Credit trend</h3>
                 <p>Credits earned per session, on the fixed 5 / 3 / 1.5 / 0 scale</p>
               </div>
+              {creditTopicOptions.length > 0 && (
+                <select className="select" value={creditTopicKey} onChange={(e) => setCreditTopicKey(e.target.value)}
+                  aria-label="Filter credit trend by topics chosen" style={{ maxWidth: 320 }}>
+                  <option value="all">All sessions ({(data.credit_trend || []).length})</option>
+                  {creditTopicOptions.map((o) => (
+                    <option key={o.key} value={o.key}>{topicSetLabel(o.topics)} ({o.count} session{o.count === 1 ? "" : "s"})</option>
+                  ))}
+                </select>
+              )}
             </div>
             {(data.credit_trend || []).length === 0 ? (
               <EmptyState icon="target" title="No credits earned yet"
@@ -426,13 +470,13 @@ export default function Dashboard({ navigate }) {
                 <LineChart ariaLabel="Credits earned per session" bands={false} yMax={creditYMax}
                   tickLabel={(v) => formatCredits(v)}
                   valueLabel={(v) => `${formatCredits(v)} credit${v === 1 ? "" : "s"}`}
-                  points={data.credit_trend.map((p, i) => ({
-                    label: String(i + 1),
+                  points={creditPoints.map((p) => ({
+                    label: String(p.n),
                     value: p.credits_earned,
-                    detail: `of ${formatCredits(p.max_possible_credits)} possible`,
+                    detail: `of ${formatCredits(p.session_max_credits ?? p.max_possible_credits)} possible · ${topicSetLabel(p.topics)}`,
                   }))} />
                 <div className="legend" style={{ marginTop: 8 }}>
-                  <span><i />X axis: session number · 5 credits on the first correct try, 3 on the second, 1.5 on the third, 0 after that</span>
+                  <span><i />X axis: session number{creditTopicKey === "all" ? "" : ` (only sessions with exactly these topics: ${topicSetLabel(creditPoints[0]?.topics)})`} · 5 credits on the first correct try, 3 on the second, 1.5 on the third, 0 after that</span>
                 </div>
               </>
             )}

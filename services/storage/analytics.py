@@ -283,6 +283,45 @@ def _compute_credits_totals(attempts: List[Dict[str, Any]]) -> Tuple[float, floa
     return round(earned_sum, 2), round(max_sum, 2)
 
 
+# ── Session-wise credit level (dashboard) ───────────────────────────────────
+# The level is relative to what the session could have earned: its maximum is
+# 5 credits x the number of questions the candidate selected for that session,
+# so the thresholds scale with every session instead of being fixed numbers.
+# Shares of the session maximum at which each level starts:
+CREDIT_LEVEL_BANDS: Tuple[Tuple[str, float], ...] = (("Beginner", 0.0), ("Medium", 0.40), ("Pro", 0.75))
+
+
+def _session_max_credits(selected_questions: Any, main_questions_asked: float) -> float:
+    """5 credits per question selected for the session. Falls back to the number
+    of main questions actually asked when the selected count is not stored."""
+    try:
+        n = int(selected_questions or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return float(main_questions_asked)
+    return _MAX_FIRST_ATTEMPT_CREDIT * n
+
+
+def credit_level(earned: float, max_credits: float) -> Dict[str, Any]:
+    """Beginner / Medium / Pro for `earned` out of `max_credits`, with the
+    thresholds (in credits) derived from this session's maximum."""
+    thresholds = [{"level": name, "min_credits": round(share * max_credits, 2), "min_share": share}
+                  for name, share in CREDIT_LEVEL_BANDS]
+    if max_credits <= 0:
+        return {"level": None, "thresholds": thresholds}
+    level = CREDIT_LEVEL_BANDS[0][0]
+    for t in thresholds:
+        if earned >= t["min_credits"]:
+            level = t["level"]
+    return {"level": level, "thresholds": thresholds}
+
+
+def _topic_set(session: Dict[str, Any]) -> List[str]:
+    """Order-insensitive set of every topic selected for a session."""
+    return sorted(set(list(session.get("c_topics") or []) + list(session.get("dsa_topics") or [])))
+
+
 def _load_sessions(candidate_id: str, db_path: Optional[Path | str]) -> List[Dict[str, Any]]:
     """Load and decode all sessions for a candidate, oldest first.
 
@@ -736,7 +775,10 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
             attempt counts over the trailing 70 days, for a GitHub-style
             calendar), `score_trend` (per active session), `credit_trend`
             (credits earned per active session, same 5/3/1.5/0 chain scale
-            as `totals.credits_earned`),
+            as `totals.credits_earned`, plus the session's topic set and its
+            session-wise maximum of 5 x questions selected),
+            `last_session_credits` (credits of the most recent answered
+            session with its Beginner/Medium/Pro level; 0 for a new candidate),
             `recent_vs_earlier` (score comparison across session windows,
             if enough sessions), `topics` (from `_topic_stats`),
             `difficulty` (score by difficulty level), `recent_sessions`
@@ -763,13 +805,38 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
     attempts_by_session: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for a in attempts:
         attempts_by_session[a["session_id"]].append(a)
+    sessions_by_id = {s["id"]: s for s in sessions}
     credit_trend = []
     for s in active_sessions:
         earned, max_possible = _compute_credits_for_session(attempts_by_session.get(s["id"], []))
+        raw = sessions_by_id.get(s["id"], {})
+        topics = _topic_set(raw)
+        session_max = _session_max_credits(raw.get("num_questions"), max_possible)
         credit_trend.append({
             "session_id": s["id"], "date": s["created_at"],
             "credits_earned": round(earned, 2), "max_possible_credits": round(max_possible, 2),
+            # Session-wise maximum: 5 x questions selected for this session.
+            "questions_selected": raw.get("num_questions"),
+            "session_max_credits": round(session_max, 2),
+            "topics": topics,
+            "topic_key": "|".join(topics),
         })
+
+    # Credits shown on the dashboard are session-wise: the most recent session in
+    # which the candidate answered something. A new candidate has none (0 credits).
+    if credit_trend:
+        last = credit_trend[-1]
+        last_session_credits = {
+            "session_id": last["session_id"], "date": last["date"],
+            "credits_earned": last["credits_earned"], "max_credits": last["session_max_credits"],
+            "questions_selected": last["questions_selected"], "topics": last["topics"],
+            **credit_level(last["credits_earned"], last["session_max_credits"]),
+        }
+    else:
+        last_session_credits = {
+            "session_id": None, "date": None, "credits_earned": 0.0, "max_credits": 0.0,
+            "questions_selected": None, "topics": [], **credit_level(0.0, 0.0),
+        }
 
     # recent vs earlier (windows of up to 3 sessions each)
     comparison = None
@@ -855,6 +922,7 @@ def build_dashboard(candidate_id: str, qlookup: Dict[str, dict], db_path: Option
         "activity_calendar": activity_calendar,
         "score_trend": trend,
         "credit_trend": credit_trend,
+        "last_session_credits": last_session_credits,
         "recent_vs_earlier": comparison,
         "topics": topic_stats,
         "difficulty": difficulty,
