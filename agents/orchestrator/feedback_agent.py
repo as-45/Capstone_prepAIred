@@ -222,8 +222,14 @@ class FeedbackAgent:
             comparison=comparison,
         )
 
+        fu_ctx = _followup_context(question)
+        fu_display = None
+        if fu_ctx:
+            fu_display = {k: fu_ctx[k] for k in ("parent_question_text", "reason", "target_concepts")}
+
         if qwen_res:
             return {
+                "followup_context":         fu_display,
                 "final_score":              round(score, 4),
                 "grade":                    grade,
                 "score_breakdown":          score_breakdown,
@@ -258,6 +264,30 @@ class FeedbackAgent:
             covered_concepts, missing_concepts, question,
         )
 
+        how_to_answer = f"Review standard optimal algorithm for {question.get('topic', 'topic')}."
+        stronger_guide = "Explain invariants, step-by-step logic, and complexity trade-offs clearly."
+        improvements = [f"Cover missing concept: {m}" for m in missing_concepts[:3]]
+        if fu_ctx:
+            targets = fu_ctx["target_concepts"]
+            target_str = ", ".join(targets) if targets else "the gap left by your original answer"
+            parent_q = fu_ctx["parent_question_text"]
+            lead = f"This follow-up probed {target_str}" + (f' from the original question ("{parent_q[:90]}")' if parent_q else "") + ". "
+            if fu_ctx["reason"]:
+                lead += f"Why it was asked: {fu_ctx['reason'].strip().rstrip('.')}. "
+            deterministic_justification = lead + deterministic_justification
+            how_to_answer = (
+                f"A strong answer to this follow-up explains {target_str} directly: what it is, how it works step by step, "
+                f"and how it connects back to the original question."
+            )
+            stronger_guide = (
+                "Answer a follow-up head-on: name the concept it asks about in your first sentence, explain the mechanism, "
+                "then tie it back to your original answer so the interviewer sees the gap is closed."
+            )
+            improvements = [
+                f"Go back to {t}: explain how it works and why it matters for the original question, not just its name."
+                for t in targets[:2]
+            ] + improvements
+
         if attempt_number > 1 and comparison:
             res_str = f"Resolved: {', '.join(comparison.get('resolved_concepts', []))}." if comparison.get('resolved_concepts') else ""
             delta_val = comparison.get('score_delta')
@@ -265,6 +295,7 @@ class FeedbackAgent:
             deterministic_justification = f"[Attempt #{attempt_number}] {delta_str} {res_str} {deterministic_justification}".strip()
 
         return {
+            "followup_context":         fu_display,
             "final_score":              round(score, 4),
             "grade":                    grade,
             "score_breakdown":          score_breakdown,
@@ -273,10 +304,10 @@ class FeedbackAgent:
             "what_was_incorrect":       incorrect_claims[:4],
             "what_was_incomplete":      missing_concepts[:4],
             "missing_concepts":         missing_concepts[:6],
-            "how_to_answer":            f"Review standard optimal algorithm for {question.get('topic', 'topic')}.",
-            "stronger_answer_guide":    "Explain invariants, step-by-step logic, and complexity trade-offs clearly.",
-            "how_to_improve":           [f"Cover missing concept: {m}" for m in missing_concepts[:3]],
-            "actionable_improvements":  [f"Cover missing concept: {m}" for m in missing_concepts[:3]],
+            "how_to_answer":            how_to_answer,
+            "stronger_answer_guide":    stronger_guide,
+            "how_to_improve":           improvements[:4],
+            "actionable_improvements":  improvements[:4],
             "strong_points":            covered_concepts[:5] if covered_concepts else ["Attempted question"],
             "communication_tips":       communication_tips[:4],
             "covered_concepts":         covered_concepts[:6],
@@ -833,6 +864,15 @@ class FeedbackAgent:
             "history": [{"score": float(s)} for s in history[-3:] if isinstance(s, (int, float))],
             "attempt_number": attempt_number,
         }
+        fu_ctx = _followup_context(question)
+        if fu_ctx:
+            payload.update({
+                "is_followup": True,
+                "parent_question_text": fu_ctx["parent_question_text"],
+                "parent_answer": fu_ctx["parent_answer"][:600],
+                "followup_reason": fu_ctx["reason"],
+                "target_concepts": fu_ctx["target_concepts"],
+            })
         if comparison:
             payload.update({
                 "previous_best_answer": comparison.get("previous_best_answer"),
@@ -859,6 +899,37 @@ class FeedbackAgent:
 
         self._qwen_ok = False
         return None
+
+
+def _is_followup_question(question: dict) -> bool:
+    """Same follow-up test the orchestrator uses (id prefix / parent link / source / flag)."""
+    q = question or {}
+    return bool(
+        str(q.get("id", "")).startswith("fu_")
+        or q.get("parent_question_id")
+        or q.get("source") in {"qwen_followup", "non_llm_structured_recovery", "qwen_1.5b_llm"}
+        or q.get("is_followup")
+    )
+
+
+def _followup_context(question: dict) -> Optional[dict]:
+    """Display/prompt context for a follow-up question, or None for a primary question.
+
+    Only restates what the follow-up generator already recorded on the question
+    (original question, why it was asked, targeted concepts); it never adds a
+    score or a covered/missed judgement of its own.
+    """
+    if not _is_followup_question(question):
+        return None
+    q = question or {}
+    targets = [str(t).strip() for t in (q.get("target_concepts") or []) if str(t).strip()][:4]
+    return {
+        "parent_question_id": str(q.get("parent_question_id", "") or ""),
+        "parent_question_text": str(q.get("parent_question_text", "") or ""),
+        "parent_answer": str(q.get("parent_answer", "") or ""),
+        "reason": str(q.get("reason", "") or ""),
+        "target_concepts": targets,
+    }
 
 
 # Module-level singleton — import and reuse across requests
