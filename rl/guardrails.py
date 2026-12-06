@@ -30,7 +30,7 @@ historically accurate for that version; this fix changes only the live/current b
 of this file going forward.
 """
 
-from typing import Tuple, Optional
+from typing import Tuple
 
 
 ACTION_EASIER = 0

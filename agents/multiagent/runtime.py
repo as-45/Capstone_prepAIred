@@ -8,7 +8,7 @@ It exists only when `multiagent_enabled` is true; otherwise the hub never touche
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from pydantic import ValidationError
 

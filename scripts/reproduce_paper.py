@@ -10,10 +10,8 @@ Usage:
     python scripts/reproduce_paper.py
 """
 
-import csv
 import io
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path

@@ -24,7 +24,7 @@ Canonical Observation Space (6D):
 
 from __future__ import annotations
 import math
-from typing import Optional, Tuple, Dict, Any, List
+from typing import Tuple, Dict, Any
 from pathlib import Path
 
 _np = None

@@ -19,7 +19,6 @@ Run with:
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import tempfile
 import uuid
@@ -32,14 +31,11 @@ sys.path.insert(0, str(ROOT_DIR))
 
 from agents.orchestrator.interview_orchestrator import InterviewOrchestrator
 from services.storage.database import (
-    compare_with_previous_best,
     get_best_attempt,
-    get_candidate_by_id,
     get_or_create_candidate,
     get_question_attempts,
     init_db,
     save_attempt,
-    save_session,
 )
 
 

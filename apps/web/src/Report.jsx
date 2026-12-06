@@ -11,8 +11,7 @@ import { LineChart } from "./ui";
 import strengthsBrainImg from "./assets/strengths-brain.png";
 import "./Report.css";
 
-// ── Grade / trend colours ─────────────────────────────────────────
-const GRADE_COLOR = { A: "var(--success)", B: "var(--accent-2)", C: "var(--warn)", D: "#ff8c4f", F: "var(--danger)" };
+// ── Trend colours ──────────────────────────────────────────────────
 const TREND_META  = {
   improving: { icon: "↑", color: "var(--success)", label: "Improving" },
   declining:  { icon: "↓", color: "var(--danger)",  label: "Declining" },
@@ -68,20 +67,6 @@ function buildScorePoints(r) {
     label: `Q${i + 1}`, value: v,
     detail: questions[i]?.topic ? questions[i].topic.replace(/_/g, " ") : undefined,
   }));
-}
-
-// ── Mini score bar (reused everywhere) ───────────────────────────
-function MiniBar({ label, value, color }) {
-  const pct = Math.round((value ?? 0) * 100);
-  return (
-    <div className="rpt-bar-row">
-      <span className="rpt-bar-label">{label}</span>
-      <div className="rpt-bar-track">
-        <div className="rpt-bar-fill" style={{ width: `${pct}%`, background: color }} />
-      </div>
-      <span className="rpt-bar-pct" style={{ color }}>{pct}%</span>
-    </div>
-  );
 }
 
 // ── Main Report page ──────────────────────────────────────────────
@@ -508,7 +493,6 @@ function QuestionsTab({ r, candidateId, bookmarkedIds, onToggleBookmark, focusIn
             No question data available.
           </div>
         : questions.map((q, i) => {
-          const gradeColor = GRADE_COLOR[q.grade] ?? "var(--text-2)";
           const trendM = TREND_META[q.trend] ?? TREND_META.stable;
           return (
             <div key={i} ref={(el) => (rowRefs.current[i] = el)} className={`card q-row ${expanded === i ? "expanded" : ""}`}>

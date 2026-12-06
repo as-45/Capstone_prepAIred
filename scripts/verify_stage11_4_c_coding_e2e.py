@@ -27,11 +27,8 @@ S. Sandbox Cleanup Verification
 
 import asyncio
 import json
-import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -39,9 +36,9 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from agents.coding_executor.coding_executor import DockerCSandbox, evaluate_c_submission
+from agents.coding_executor.coding_executor import DockerCSandbox
 from agents.orchestrator.interview_orchestrator import InterviewOrchestrator
-from agents.strategy.hybrid_orchestrator import HybridOrchestrator, build_rl_observation
+from agents.strategy.hybrid_orchestrator import build_rl_observation
 
 
 def run_stage11_4_verification():
