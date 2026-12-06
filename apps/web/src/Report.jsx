@@ -300,9 +300,9 @@ export default function Report({ navigate }) {
 // ── Overview tab ──────────────────────────────────────────────────
 const MILESTONE_LABELS = {
   reached_medium: { icon: "🎯", label: "Reached Medium difficulty" },
-  completed_easy: { icon: "🎉", label: "Promoted: Easy → Medium" },
+  completed_easy: { icon: "🎉", label: "Strong streak: Easy/Medium level" },
   reached_hard: { icon: "🔥", label: "Reached Hard difficulty" },
-  completed_medium: { icon: "🏆", label: "Promoted: Medium → Hard" },
+  completed_medium: { icon: "🏆", label: "Strong streak: Medium level" },
 };
 
 function OverviewTab({ r, onJumpToQuestion }) {

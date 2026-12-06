@@ -7,9 +7,12 @@ import "./Celebration.css";
 // event stays "pending" so a reconnect can safely show it again.
 const MILESTONE_META = {
   reached_medium: { emoji: "🎯", title: "Medium difficulty reached", body: "You're now being served Medium-level questions." },
-  completed_easy: { emoji: "🎉", title: "Promoted to Medium!", body: "Two strong answers in a row at Easy/Medium — nice work." },
+  // completed_easy/completed_medium mean the streak criteria were met, not that the
+  // level changed: the difficulty itself is set by the adaptive controller, so the
+  // copy must not claim a promotion the difficulty indicator does not show.
+  completed_easy: { emoji: "🎉", title: "Strong streak!", body: "Two strong answers in a row at Easy/Medium level. The adaptive controller sets the next difficulty." },
   reached_hard: { emoji: "🔥", title: "Hard difficulty reached", body: "You're now being served Hard-level questions." },
-  completed_medium: { emoji: "🏆", title: "Promoted to Hard!", body: "Two strong answers in a row at Medium — excellent." },
+  completed_medium: { emoji: "🏆", title: "Strong streak at Medium!", body: "Two strong answers in a row at Medium level or above. The adaptive controller sets the next difficulty." },
 };
 
 // Decorative confetti burst, deterministic (no Math.random in render) so it is

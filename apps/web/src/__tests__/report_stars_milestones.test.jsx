@@ -44,7 +44,7 @@ describe("Report.jsx stars and milestones display (Phase 5/7)", () => {
     renderReport(baseReport);
     await waitFor(() => expect(screen.getByText(/Your Report/i)).toBeInTheDocument());
     expect(screen.getByText(/Reached Medium difficulty/i)).toBeInTheDocument();
-    expect(screen.getByText(/Promoted: Easy → Medium/i)).toBeInTheDocument();
+    expect(screen.getByText(/Strong streak: Easy\/Medium level/i)).toBeInTheDocument();
     expect(screen.queryByText(/Reached Hard difficulty/i)).not.toBeInTheDocument();
   });
 

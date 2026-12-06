@@ -51,7 +51,7 @@ describe("milestone celebration (Phase 7)", () => {
     });
 
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    expect(screen.getByText(/Promoted to Medium/i)).toBeInTheDocument();
+    expect(screen.getByText(/Strong streak!/i)).toBeInTheDocument();
   });
 
   it("dismissing acknowledges the event and closes the dialog", async () => {
@@ -91,7 +91,7 @@ describe("milestone celebration (Phase 7)", () => {
     expect(screen.getByText(/Medium difficulty reached/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /continue/i }));
 
-    await waitFor(() => expect(screen.getByText(/Promoted to Medium/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Strong streak!/i)).toBeInTheDocument());
   });
 
   it("on reconnect, an unacknowledged persisted event is replayed and shown", async () => {
