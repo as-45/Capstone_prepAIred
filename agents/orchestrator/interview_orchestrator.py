@@ -2540,6 +2540,10 @@ class InterviewOrchestrator:
             "reason": fu_data.get("reason", "Targeted probe on candidate performance gap"),
             "target_concepts": fu_data.get("target_concepts", []),
             "parent_question_id": question.get("id", ""),
+            # Display/feedback context only (never read by scoring): lets the
+            # follow-up's feedback explain what it probed and why.
+            "parent_question_text": q_text,
+            "parent_answer": context_text[:600],
             "rubric": question.get("rubric"),
             "expected_concepts": fu_data.get("target_concepts") or question.get("expected_concepts", []),
             "mandatory_concepts": question.get("mandatory_concepts", []),

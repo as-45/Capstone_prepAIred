@@ -246,6 +246,27 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
   const attemptNum = typeof feedback.attempt_number === "number" ? feedback.attempt_number : 1;
   const hasPreviousComparable = Boolean(comparison && comparison.has_previous_best);
 
+  // Follow-up context (set by the backend only for follow-up questions): what the
+  // follow-up was probing and why. Display only.
+  const fu = feedback.followup_context && typeof feedback.followup_context === "object" ? feedback.followup_context : null;
+  const fuTargets = Array.isArray(fu?.target_concepts) ? fu.target_concepts.filter(Boolean) : [];
+  const fuReason = typeof fu?.reason === "string" ? fu.reason.trim() : "";
+  const fuParent = typeof fu?.parent_question_text === "string" ? fu.parent_question_text.trim() : "";
+  const showFollowup = Boolean(fu && (fuTargets.length || fuReason || fuParent));
+
+  // Verbal misconceptions arrive as plain strings (code turns use `incorrect_or_incomplete`).
+  const verbalIncorrect = !isCodingTurn && errors.length === 0 && Array.isArray(feedback.what_was_incorrect)
+    ? feedback.what_was_incorrect.filter((x) => typeof x === "string" && x.trim())
+    : [];
+
+  // Model explanation + senior-level structure advice (already generated per turn;
+  // skipped when it is only the generic placeholder text).
+  const GENERIC_GUIDE = /^(review standard optimal algorithm|explain invariants, step-by-step logic)/i;
+  const howToAnswer = typeof feedback.how_to_answer === "string" && feedback.how_to_answer.trim().length > 20
+    && !GENERIC_GUIDE.test(feedback.how_to_answer.trim()) ? feedback.how_to_answer.trim() : "";
+  const strongerGuide = typeof feedback.stronger_answer_guide === "string" && feedback.stronger_answer_guide.trim().length > 20
+    && !GENERIC_GUIDE.test(feedback.stronger_answer_guide.trim()) ? feedback.stronger_answer_guide.trim() : "";
+
   // Best-answer status is backend-authoritative: the backend reports an eligible (correct / partially correct)
   // best attempt via `authoritative_best_answer` + `best_answer`. Nothing is inferred from the current answer.
   const backendBest =
@@ -296,6 +317,27 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
           )}
           {missing[0] && (
             <span className="fc-glance-item fc-glance-bad"><span aria-hidden="true">○</span> {missing[0]}</span>
+          )}
+        </div>
+      )}
+
+      {/* ── Follow-up focus (follow-up questions only) ─────── */}
+      {showFollowup && (
+        <div className="fc-section fc-followup">
+          <SectionHeader icon="🔍" title="Follow-up Focus" color="var(--accent)" />
+          {fuParent && (
+            <p className="fc-followup-line"><span className="fc-followup-key">Original question:</span> {fuParent}</p>
+          )}
+          {fuReason && (
+            <p className="fc-followup-line"><span className="fc-followup-key">Why this follow-up was asked:</span> {fuReason}</p>
+          )}
+          {fuTargets.length > 0 && (
+            <div className="fc-followup-line">
+              <span className="fc-followup-key">What it was probing:</span>
+              <div className="fc-pills" style={{ marginTop: 6 }}>
+                {fuTargets.map((t, i) => <span key={i} className="badge badge-accent">{t}</span>)}
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -418,6 +460,29 @@ export default function FeedbackCard({ feedback, onNext, awaitingNext, onRetry }
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* ── Verbal misconceptions ───────────────────────────── */}
+      {verbalIncorrect.length > 0 && (
+        <div className="fc-section">
+          <SectionHeader icon="⚠️" title="Incorrect or Unclear" color="var(--danger)" />
+          <ul className="fc-comm-list">
+            {verbalIncorrect.map((m, i) => (
+              <li key={i} className="fc-comm-item"><span className="fc-comm-dot" style={{ background: "var(--danger)" }} />{m}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* ── How a strong answer goes ─────────────────────────── */}
+      {(howToAnswer || strongerGuide) && (
+        <div className="fc-section fc-model-answer">
+          <SectionHeader icon="📘" title="How a Strong Answer Goes" color="var(--success)" />
+          {howToAnswer && <p className="fc-model-text">{howToAnswer}</p>}
+          {strongerGuide && (
+            <p className="fc-model-guide"><span className="fc-followup-key">Structure tip:</span> {strongerGuide}</p>
+          )}
         </div>
       )}
 

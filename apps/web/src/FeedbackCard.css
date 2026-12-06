@@ -417,3 +417,11 @@
 .fc-test-icon-pass { color: var(--success); }
 .fc-test-icon-fail { color: var(--danger); }
 .fc-test-meter { flex: 1; min-width: 100px; max-width: 220px; }
+
+/* Follow-up focus + model-answer sections */
+.fc-followup { border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.fc-followup-line { margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: var(--text-2); }
+.fc-followup-key { font-weight: 600; color: var(--text); margin-right: 4px; }
+.fc-model-answer { border-left: 3px solid var(--success); }
+.fc-model-text { margin: 6px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--text); }
+.fc-model-guide { margin: 8px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--text-2); }

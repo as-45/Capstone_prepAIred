@@ -121,13 +121,80 @@ elif EVALUATOR_READY:
     print(f"[INFO] Evaluator source: {EVALUATOR_SOURCE}")
 
 
+def _is_followup_question(question: dict) -> bool:
+    """Same follow-up test the orchestrator uses (id prefix / parent link / source / flag)."""
+    q = question or {}
+    return bool(
+        str(q.get("id", "")).startswith("fu_")
+        or q.get("parent_question_id")
+        or q.get("source") in {"qwen_followup", "non_llm_structured_recovery", "qwen_1.5b_llm"}
+        or q.get("is_followup")
+    )
+
+
+def _followup_target_rubric(question: dict) -> Optional[dict]:
+    """Rubric for scoring a follow-up against its OWN targets, or None.
+
+    A follow-up probes a few specific concepts (`target_concepts`, recorded when
+    it was generated), so concept coverage (S2) and semantic similarity (S1) are
+    measured against those targets instead of the parent question's full rubric.
+    The evaluator formula is unchanged. Kept from the parent: its reference
+    answer (the only authored ground truth, used by the CrossEncoder R term) and
+    its common-mistake texts (misconception detection). Dropped: the parent's
+    FAISS vectors (no `qid`), its bonus concepts and its mandatory-concept cap,
+    which belong to the full original question, not to a narrow probe.
+    Returns None (old behaviour: parent rubric) when the question is not a
+    follow-up or has no usable targets.
+    """
+    if not _is_followup_question(question):
+        return None
+    targets: list = []
+    for t in question.get("target_concepts") or []:
+        t = str(t).strip()
+        if t and t.lower() not in {x.lower() for x in targets}:
+            targets.append(t)
+    targets = targets[:4]
+    if not targets:
+        return None
+
+    parent = question.get("rubric") if isinstance(question.get("rubric"), dict) else None
+    if not parent and _evaluator_get_rubric is not None:
+        parent_id = str(question.get("parent_question_id", "") or question.get("parent_id", "")).strip()
+        if parent_id:
+            try:
+                parent = _evaluator_get_rubric(parent_id)
+            except Exception:
+                parent = None
+    parent = parent or {}
+    reference = (
+        parent.get("answer") or parent.get("reference_answer") or question.get("reference_answer") or ""
+    )
+    mistakes = (
+        parent.get("common_mistakes_addressed") or parent.get("common_mistakes")
+        or question.get("common_mistakes") or []
+    )
+    return {
+        "expected_concepts": targets,
+        "reference_answer": str(reference),
+        "common_mistakes": list(mistakes),
+        "mandatory_concepts": [],
+        "topic": question.get("topic", "general"),
+        "rubric_scope": "followup_targets",
+    }
+
+
 def _run_integrated_evaluator(transcript: str, question: dict) -> Optional[dict]:
     """Score a transcript against `question`'s rubric (embedded, looked up by id/parent id, or synthesized), or None if the evaluator isn't loaded."""
     if not EVALUATOR_READY or _evaluator_eval is None:
         return None
 
-    # 1. First check if rubric is already embedded in question
-    rubric = question.get("rubric")
+    # 0. Follow-up with recorded targets: score against what the follow-up asked.
+    rubric = _followup_target_rubric(question)
+    rubric_scope = "followup_targets" if rubric else "question_rubric"
+
+    # 1. Otherwise check if rubric is already embedded in question
+    if not rubric:
+        rubric = question.get("rubric")
 
     # 2. If not, lookup by question ID or parent question ID
     if not rubric and _evaluator_get_rubric is not None:
@@ -158,6 +225,7 @@ def _run_integrated_evaluator(transcript: str, question: dict) -> Optional[dict]
     raw = _evaluator_eval(q_text, transcript, rubric)
     if not raw:
         return None
+    raw["rubric_scope"] = rubric_scope
 
     score = float(raw.get("final_score", 0.0))
     grade = str(raw.get("grade", "Poor"))
@@ -203,6 +271,7 @@ def _run_integrated_evaluator(transcript: str, question: dict) -> Optional[dict]
         "strong_points": strong_points,
         "concept_details": raw.get("concept_details", []),
         "decision_source": raw.get("decision_source", EVALUATOR_SOURCE),
+        "rubric_scope": rubric_scope,
         "raw": raw,
     }
 

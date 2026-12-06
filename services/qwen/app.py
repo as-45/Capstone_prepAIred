@@ -543,6 +543,24 @@ class FeedbackRequest(BaseModel):
     resolved_concepts: list[str] = Field(default_factory=list)
     remaining_concepts: list[str] = Field(default_factory=list)
     score_delta: Optional[float] = None
+    # Follow-up context (all optional; empty for primary questions). Used only to
+    # make the feedback text specific to what the follow-up probed -- the score and
+    # concept lists still come solely from `structured_evaluation`.
+    is_followup: bool = False
+    parent_question_text: str = ""
+    parent_answer: str = ""
+    followup_reason: str = ""
+    target_concepts: list[str] = Field(default_factory=list)
+
+
+def _followup_targets(req: "FeedbackRequest") -> list[str]:
+    """Non-empty, de-duplicated follow-up target concepts (max 4)."""
+    out: list[str] = []
+    for t in req.target_concepts or []:
+        t = str(t).strip()
+        if t and t.lower() not in {o.lower() for o in out}:
+            out.append(t)
+    return out[:4]
 
 
 class FeedbackResponse(BaseModel):
@@ -771,6 +789,26 @@ RE-ATTEMPT CONTEXT:
 INSTRUCTION: Explicitly acknowledge this is attempt #{req.attempt_number}. Point out specifically what improved over the previous attempt (resolved concepts) and what still needs resolution.
 """
 
+    followup_ctx = ""
+    if req.is_followup:
+        targets = _followup_targets(req)
+        targets_str = ", ".join(targets) if targets else "the gap left by the original answer"
+        parent_ans = (req.parent_answer or "").strip()
+        if len(parent_ans) > 400:
+            parent_ans = parent_ans[:397] + "..."
+        followup_ctx = f"""
+FOLLOW-UP CONTEXT (this question is a follow-up probe, not a new topic):
+- Original Question: {req.parent_question_text or 'N/A'}
+- Candidate's Original Answer: "{parent_ans or 'N/A'}"
+- Why this follow-up was asked: {req.followup_reason or 'to probe a gap in the original answer'}
+- Concepts this follow-up targets: {targets_str}
+INSTRUCTION: Judge this answer against what the follow-up specifically asked. In narrative_feedback, state plainly
+whether the candidate has now closed the gap from the original answer ({targets_str}) or not, and what is still
+missing. In how_to_answer, teach the targeted concept(s) step by step, the way a strong candidate would answer this
+follow-up. Each actionable_improvements item must connect back to the targeted concept(s). Do not claim a concept
+was covered unless it appears in the Correct Concepts above.
+"""
+
     return f"""<|im_start|>system
 You are a senior technical interviewer providing personalized constructive feedback. Ground feedback strictly on
 what the candidate actually said. Your job is not just to list what was missing but to TEACH: every gap you name
@@ -792,7 +830,7 @@ EVALUATION EVIDENCE:
 {missing_str}
 - Misconceptions:
 {incorrect_str}
-{attempt_ctx}
+{attempt_ctx}{followup_ctx}
 Return ONLY a JSON object in this exact schema:
 {{
   "what_candidate_said": "Factual 1-sentence summary of candidate assertion",
@@ -1166,6 +1204,32 @@ def _synthesize_structured_feedback(req: FeedbackRequest) -> FeedbackResponse:
         if not actionable:
             actionable = [f"Review foundational principles of {req.topic}", "Write out and trace small test cases before explaining"]
         narrative = f"{attempt_prefix}This response scored {score:.0%} (Grade: Poor). The proposed logic exhibits conceptual gaps regarding {', '.join(missing_concepts[:2]) if missing_concepts else 'the fundamental approach'} -- start by rebuilding the core mechanism from first principles before practicing variations, rather than memorizing this specific question."
+
+    if req.is_followup:
+        targets = _followup_targets(req)
+        missing_low = {str(m).strip().lower() for m in missing_concepts}
+        if targets:
+            target_str = ", ".join(targets)
+            still_open = [t for t in targets if t.strip().lower() in missing_low]
+            focus = (
+                f"This follow-up probed {target_str}"
+                + (f", which your answer to the original question (\"{req.parent_question_text[:90]}\") left open. " if req.parent_question_text else ". ")
+            )
+            how_to_answer = (
+                f"A strong answer to this follow-up explains {target_str} directly: say what it is, how it works step by "
+                f"step, and how it connects back to the original question. {how_to_answer}"
+            )
+            target_tips = [
+                f"Go back to {t}: explain how it works and why it matters for the original question, "
+                f"not just its name -- this is exactly what the follow-up was checking."
+                for t in (still_open or targets)[:2]
+            ]
+            actionable = target_tips + [a for a in actionable if a not in target_tips]
+        else:
+            focus = "This follow-up probed a gap left by your original answer. "
+        if req.followup_reason:
+            focus += f"Why it was asked: {req.followup_reason.strip().rstrip('.')}. "
+        narrative = focus + narrative
 
     return FeedbackResponse(
         what_candidate_said=what_said,
